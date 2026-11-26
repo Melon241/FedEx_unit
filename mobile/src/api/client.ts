@@ -1,9 +1,14 @@
 import { API_CANDIDATES } from '../config';
 
-type RequestOptions = {
+type FetchRequestOptions = {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+};
+
+type RequestOptions = FetchRequestOptions & {
+  /** Override the default request timeout. */
+  timeoutMs?: number;
 };
 
 export type FetchResult = { ok: boolean; json: () => Promise<unknown> };
@@ -18,7 +23,7 @@ const fetchWithTimeout = async (
   baseUrl: string,
   path: string,
   timeoutMs: number,
-  options?: RequestOptions
+  options?: FetchRequestOptions
 ): Promise<FetchResult> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -49,9 +54,11 @@ const resolveBaseUrl = async (): Promise<string> => {
         return candidate;
       }
     }
-    resolvedBaseUrl = API_CANDIDATES[0];
-    return resolvedBaseUrl;
-  })();
+    // Do not cache a failed resolution: the server may come online later.
+    return API_CANDIDATES[0];
+  })().finally(() => {
+    resolving = null;
+  });
 
   return resolving;
 };
@@ -59,9 +66,10 @@ const resolveBaseUrl = async (): Promise<string> => {
 export const getApiBaseUrl = () => resolveBaseUrl();
 
 export const apiFetch = async (path: string, options?: RequestOptions): Promise<FetchResult> => {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options ?? {};
   const baseUrl = await resolveBaseUrl();
   try {
-    return await fetchWithTimeout(baseUrl, path, REQUEST_TIMEOUT_MS, options);
+    return await fetchWithTimeout(baseUrl, path, timeoutMs, fetchOptions);
   } catch {
     throw new Error(`Cannot reach the server at ${baseUrl}. Is it running and reachable?`);
   }

@@ -27,6 +27,12 @@
         {
           "locationWhenInUsePermission": "Allow GPS App to access your location while navigating."
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow GPS App to use the camera so you can attach a picture to a step."
+        }
       ]
     ]
   }

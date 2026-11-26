@@ -2,8 +2,14 @@ import { Request, Response } from 'express';
 import { prisma } from '../database/prisma';
 
 const parseCoordinate = (value: unknown): number | null => {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
 };
 
 const cleanString = (value: unknown): string | null => {
@@ -26,7 +32,7 @@ export const getPin = async (req: Request, res: Response) => {
 };
 
 export const createPin = async (req: Request, res: Response) => {
-  const { name, notes, address, latitude, longitude } = req.body;
+  const { name, notes, address, latitude, longitude } = req.body ?? {};
 
   const lat = parseCoordinate(latitude);
   const lng = parseCoordinate(longitude);
@@ -53,7 +59,7 @@ export const createPin = async (req: Request, res: Response) => {
 
 export const updatePin = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { name, notes, address, latitude, longitude } = req.body;
+  const { name, notes, address, latitude, longitude } = req.body ?? {};
 
   const existing = await prisma.pin.findUnique({ where: { id } });
   if (!existing) {

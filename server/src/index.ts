@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { detectArea, importDataset, deleteMockData, searchDestinations } from './controllers/navigationController';
 import { createPin, deletePin, getPin, listPins, updatePin } from './controllers/pinController';
+import { searchParking } from './controllers/parkingController';
 import { asyncHandler } from './utils/asyncHandler';
 
 dotenv.config();
@@ -16,6 +17,7 @@ app.use(express.json());
 // Navigation APIs
 app.post('/api/detect-area', detectArea);
 app.get('/api/search', searchDestinations);
+app.get('/api/parking', asyncHandler(searchParking));
 
 // Saved pins (persisted in SQLite via Prisma)
 app.get('/api/pins', asyncHandler(listPins));

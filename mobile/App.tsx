@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View, TextInput, FlatList, TouchableOpacity } from 'react-native';
 import { MapDisplay } from './src/components/MapDisplay';
+import { PinDetailScreen } from './src/screens/PinDetailScreen';
 import { apiFetch } from './src/api/client';
 import { listPins, type Pin } from './src/api/pins';
 
@@ -11,6 +12,15 @@ type Building = {
   entranceLng?: number;
 };
 
+const ZIP_CODES: Record<string, { latitude: number; longitude: number }> = {
+  '91364': { latitude: 34.1683, longitude: -118.6041 },
+  '91365': { latitude: 34.1750, longitude: -118.5950 },
+  '91367': { latitude: 34.1718, longitude: -118.6015 },
+  '91371': { latitude: 34.1780, longitude: -118.6000 },
+};
+
+const isPin = (item: Building | Pin): item is Pin => 'latitude' in item;
+
 export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [zipFilter, setZipFilter] = useState('');
@@ -18,31 +28,45 @@ export default function App() {
   const [pins, setPins] = useState<Pin[]>([]);
   const [selectedDestination, setSelectedDestination] = useState<Building | null>(null);
   const [selectedPin, setSelectedPin] = useState<Pin | null>(null);
+  const [inspectedPin, setInspectedPin] = useState<Pin | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingDestinations, setLoadingDestinations] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      apiFetch('/api/search?query=&areaId=area-1').then(res => res.json()),
-      listPins()
-    ])
-      .then(([destData, pinData]) => {
-        if (!cancelled) {
-          const results = (destData as { results?: Building[] }).results;
-          setDestinations(results ?? []);
-          setPins(pinData ?? []);
-        }
-      })
-      .catch((err) => {
-        console.warn('Could not load data', err);
-        if (!cancelled) {
-          setLoadError('Could not load data.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDestinations(false);
-      });
+
+    const loadData = async () => {
+      // Load independently so a failing endpoint does not hide the other one.
+      const [destResult, pinResult] = await Promise.allSettled([
+        apiFetch('/api/search?query=&areaId=area-1').then((res) => res.json()),
+        listPins(),
+      ]);
+
+      if (cancelled) return;
+
+      if (destResult.status === 'fulfilled') {
+        const results = (destResult.value as { results?: Building[] } | null)?.results;
+        setDestinations(Array.isArray(results) ? results : []);
+      } else {
+        console.warn('Could not load destinations', destResult.reason);
+      }
+
+      if (pinResult.status === 'fulfilled') {
+        setPins(Array.isArray(pinResult.value) ? pinResult.value : []);
+      } else {
+        console.warn('Could not load pins', pinResult.reason);
+      }
+
+      setLoadError(
+        destResult.status === 'rejected' && pinResult.status === 'rejected'
+          ? 'Could not load data.'
+          : null
+      );
+      setLoadingDestinations(false);
+    };
+
+    loadData();
+
     return () => {
       cancelled = true;
     };
@@ -77,16 +101,9 @@ export default function App() {
     [destinations, pins, normalizedQuery]
   );
 
-  const zipCodes = {
-    '91364': { latitude: 34.1683, longitude: -118.6041 },
-    '91365': { latitude: 34.1750, longitude: -118.5950 },
-    '91367': { latitude: 34.1718, longitude: -118.6015 },
-    '91371': { latitude: 34.1780, longitude: -118.6000 },
-  };
-
   useEffect(() => {
-    if (zipFilter && zipCodes[zipFilter as keyof typeof zipCodes]) {
-      const coords = zipCodes[zipFilter as keyof typeof zipCodes];
+    if (zipFilter && ZIP_CODES[zipFilter]) {
+      const coords = ZIP_CODES[zipFilter];
       setSelectedDestination({
         id: `zip-${zipFilter}`,
         name: `Area ${zipFilter}`,
@@ -96,6 +113,16 @@ export default function App() {
       setSelectedPin(null);
     }
   }, [zipFilter]);
+
+  const handleZipPress = (zip: string) => {
+    if (zipFilter === zip) {
+      setZipFilter('');
+      // Toggling the active ZIP off should also clear the target it created.
+      setSelectedDestination((prev) => (prev?.id === `zip-${zip}` ? null : prev));
+      return;
+    }
+    setZipFilter(zip);
+  };
 
   const showResults = normalizedQuery.length > 0;
 
@@ -112,11 +139,11 @@ export default function App() {
         />
       </View>
       <View style={styles.zipFilterContainer}>
-        {Object.keys(zipCodes).map((zip) => (
+        {Object.keys(ZIP_CODES).map((zip) => (
           <TouchableOpacity
             key={zip}
             style={[styles.zipButton, zipFilter === zip && styles.zipButtonActive]}
-            onPress={() => setZipFilter(zipFilter === zip ? '' : zip)}
+            onPress={() => handleZipPress(zip)}
           >
             <Text style={[styles.zipText, zipFilter === zip && styles.zipTextActive]}>{zip}</Text>
           </TouchableOpacity>
@@ -132,29 +159,31 @@ export default function App() {
           ) : searchResults.length > 0 ? (
             <FlatList
               data={searchResults}
-              keyExtractor={(item) => item.id}
+              keyExtractor={(item) =>
+                isPin(item) ? `pin:${item.id}` : `destination:${item.id}`
+              }
               keyboardShouldPersistTaps="handled"
               renderItem={({ item }) => (
                 <TouchableOpacity
                   style={styles.resultItem}
                   onPress={() => {
-                    // Check if it's a pin (has 'latitude' property) or destination
-                    if ('entranceLat' in item) {
-                      setSelectedDestination(item as Building);
-                      setSelectedPin(null);
-                    } else {
-                      setSelectedPin(item as Pin);
+                    if (isPin(item)) {
+                      setSelectedPin(item);
                       setSelectedDestination(null);
+                    } else {
+                      setSelectedDestination(item);
+                      setSelectedPin(null);
                     }
+                    setZipFilter('');
                     setSearchQuery('');
                   }}
                 >
                   <Text style={styles.resultText}>{item.name}</Text>
-                  {'entranceLat' in item && item.entranceLat != null && item.entranceLng != null ? (
+                  {!isPin(item) && item.entranceLat != null && item.entranceLng != null ? (
                     <Text style={styles.resultSubtext}>
                       {item.entranceLat.toFixed(5)}, {item.entranceLng.toFixed(5)}
                     </Text>
-                  ) : 'latitude' in item ? (
+                  ) : isPin(item) ? (
                     <Text style={styles.resultSubtext}>
                       {item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}
                     </Text>
@@ -177,6 +206,7 @@ export default function App() {
             onPress={() => {
               setSelectedDestination(null);
               setSelectedPin(null);
+              setZipFilter('');
             }}
             style={styles.cancelButton}
           >
@@ -191,7 +221,18 @@ export default function App() {
         query={searchQuery}
         pins={pins}
         onPinsChanged={refreshPins}
+        onInspectPin={setInspectedPin}
       />
+
+      {inspectedPin ? (
+        <View style={styles.detailOverlay}>
+          <PinDetailScreen
+            key={inspectedPin.id}
+            pin={inspectedPin}
+            onClose={() => setInspectedPin(null)}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -220,5 +261,6 @@ const styles = StyleSheet.create({
   },
   infoText: { color: '#155724', fontWeight: 'bold' },
   cancelButton: { backgroundColor: '#c8e6c9', padding: 5, borderRadius: 4 },
-  cancelButtonText: { color: '#155724', fontSize: 12, fontWeight: 'bold' }
+  cancelButtonText: { color: '#155724', fontSize: 12, fontWeight: 'bold' },
+  detailOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000 },
 });
