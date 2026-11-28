@@ -222,6 +222,7 @@ export default function App() {
         pins={pins}
         onPinsChanged={refreshPins}
         onInspectPin={setInspectedPin}
+        inspectionActive={!!inspectedPin}
       />
 
       {inspectedPin ? (

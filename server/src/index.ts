@@ -1,40 +1,260 @@
+import { createHash, timingSafeEqual } from 'crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import dotenv from 'dotenv';
+import rateLimit, { type Options } from 'express-rate-limit';
 import { detectArea, importDataset, deleteMockData, searchDestinations } from './controllers/navigationController';
 import { createPin, deletePin, getPin, listPins, updatePin } from './controllers/pinController';
 import { searchParking } from './controllers/parkingController';
+import {
+  confirmPhotoUpload,
+  createPhotoUpload,
+  deleteStepPhoto,
+  getPinSteps,
+  savePinSteps,
+} from './controllers/stepController';
+import { prisma } from './database/prisma';
+import { closeR2 } from './services/r2';
 import { asyncHandler } from './utils/asyncHandler';
+import { closeRateLimitStore, createRateLimitStore } from './utils/rateLimitStore';
 
 dotenv.config();
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.HOST || '0.0.0.0';
 
-app.use(cors());
-app.use(express.json());
+if (!Number.isInteger(PORT) || PORT <= 0) {
+  throw new Error('PORT must be a positive integer');
+}
 
-// Navigation APIs
-app.post('/api/detect-area', detectArea);
-app.get('/api/search', searchDestinations);
-app.get('/api/parking', asyncHandler(searchParking));
-
-// Saved pins (persisted in SQLite via Prisma)
-app.get('/api/pins', asyncHandler(listPins));
-app.post('/api/pins', asyncHandler(createPin));
-app.get('/api/pins/:id', asyncHandler(getPin));
-app.put('/api/pins/:id', asyncHandler(updatePin));
-app.delete('/api/pins/:id', asyncHandler(deletePin));
-
-// Admin APIs (Dataset Management)
-app.post('/api/admin/import', importDataset);
-app.delete('/api/admin/data', deleteMockData);
-
-app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-  console.error(err);
-  res.status(500).json({ error: 'Internal server error' });
-});
-
-app.listen(Number(PORT), '0.0.0.0', () =>
-  console.log(`Server running on http://0.0.0.0:${PORT} (Android emulator: http://10.0.2.2:${PORT})`)
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS ?? 'http://localhost:8081,http://127.0.0.1:8081')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
 );
+
+const apiToken = process.env.API_ACCESS_TOKEN;
+
+const tokenMatches = (provided: string): boolean => {
+  if (!apiToken) return true;
+
+  const expected = createHash('sha256').update(apiToken).digest();
+  const received = createHash('sha256').update(provided).digest();
+  return timingSafeEqual(expected, received);
+};
+
+const parseTrustProxy = (value?: string): boolean | number | string[] | undefined => {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase() === 'false') return false;
+  if (trimmed.toLowerCase() === 'true') return 1;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+
+  const hosts = trimmed.split(',').map((host) => host.trim()).filter(Boolean);
+  return hosts.length > 0 ? hosts : undefined;
+};
+
+const rateLimitHandler: Options['handler'] = (req, res, _next, options) => {
+  console.warn(
+    JSON.stringify({
+      event: 'rate_limit_exceeded',
+      method: req.method,
+      path: req.path,
+    })
+  );
+  res.status(options.statusCode).json({ error: 'Too many requests' });
+};
+
+const start = async () => {
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
+
+  app.disable('x-powered-by');
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'none'"],
+          baseUri: ["'none'"],
+          formAction: ["'none'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      xFrameOptions: { action: 'deny' },
+      hsts: { maxAge: 31536000, includeSubDomains: true },
+      referrerPolicy: { policy: 'no-referrer' },
+    })
+  );
+
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+      maxAge: 600,
+    })
+  );
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (!apiToken) {
+      next();
+      return;
+    }
+
+    const match = /^Bearer\s+(.+)$/i.exec(req.get('authorization') ?? '');
+    if (match && tokenMatches(match[1].trim())) {
+      next();
+      return;
+    }
+
+    console.warn(
+      JSON.stringify({
+        event: 'unauthorized_request',
+        method: req.method,
+        path: req.path,
+      })
+    );
+    res.status(401).json({ error: 'Unauthorized' });
+  });
+
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    res.vary('Authorization');
+    next();
+  });
+
+  app.use(
+    '/api',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 300,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('global'),
+    })
+  );
+  app.use(
+    '/api/pins',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 120,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('pins'),
+    })
+  );
+  app.use(
+    '/api/admin',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 20,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('admin'),
+    })
+  );
+  app.use(
+    '/api/pins/:id/photos',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 60,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('photos'),
+    })
+  );
+  app.use(express.json({ limit: '64kb' }));
+
+  app.post('/api/detect-area', detectArea);
+  app.get('/api/search', searchDestinations);
+  app.get('/api/parking', asyncHandler(searchParking));
+
+  app.get('/api/pins', asyncHandler(listPins));
+  app.post('/api/pins', asyncHandler(createPin));
+  app.get('/api/pins/:id', asyncHandler(getPin));
+  app.put('/api/pins/:id', asyncHandler(updatePin));
+  app.delete('/api/pins/:id', asyncHandler(deletePin));
+
+  app.get('/api/pins/:id/steps', asyncHandler(getPinSteps));
+  app.put('/api/pins/:id/steps', asyncHandler(savePinSteps));
+  app.post('/api/pins/:id/photos/presign', asyncHandler(createPhotoUpload));
+  app.post('/api/pins/:id/photos', asyncHandler(confirmPhotoUpload));
+  app.delete('/api/pins/:id/photos/:stepKey', asyncHandler(deleteStepPhoto));
+
+  app.post('/api/admin/import', importDataset);
+  app.delete('/api/admin/data', deleteMockData);
+
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const candidate = err as { status?: unknown };
+    const status =
+      typeof candidate?.status === 'number' && candidate.status >= 400 && candidate.status < 500
+        ? candidate.status
+        : 500;
+
+    console.warn(
+      JSON.stringify({
+        event: 'request_error',
+        method: req.method,
+        path: req.path,
+        status,
+        message: err instanceof Error ? err.message : 'Unknown error',
+      })
+    );
+
+    if (status === 400) return res.status(400).json({ error: 'Malformed request body' });
+    if (status === 413) return res.status(413).json({ error: 'Request entity too large' });
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  const server = app.listen(PORT, HOST, () =>
+    console.log(`Server running on http://${HOST}:${PORT}`)
+  );
+
+  const shutdown = (signal: string) => {
+    console.log(JSON.stringify({ event: 'shutdown', signal }));
+    const forceExit = setTimeout(() => process.exit(1), 10000);
+    forceExit.unref();
+
+    server.close(async () => {
+      try {
+        await prisma.$disconnect();
+        await closeRateLimitStore();
+        closeR2();
+        clearTimeout(forceExit);
+        process.exit(0);
+      } catch (error) {
+        console.error('Failed to shut down cleanly', error);
+        process.exit(1);
+      }
+    });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+};
+
+void start().catch((error: unknown) => {
+  console.error('Failed to start server', error);
+  process.exitCode = 1;
+});

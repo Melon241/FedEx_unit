@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { parseDecimal, readBoundedString } from '../utils/validation';
 
 type Building = {
   id: string;
@@ -13,30 +14,54 @@ type Area = {
   buildings: Building[];
 };
 
-const isBuilding = (value: unknown): value is Building => {
-  if (!value || typeof value !== 'object') return false;
-  const building = value as Record<string, unknown>;
-  return typeof building.id === 'string' && typeof building.name === 'string';
-};
+const MAX_AREAS = 100;
+const MAX_BUILDINGS_PER_AREA = 200;
+const MAX_ID_LENGTH = 80;
+const MAX_NAME_LENGTH = 120;
+const MAX_QUERY_LENGTH = 120;
 
-const isArea = (value: unknown): value is Area => {
-  if (!value || typeof value !== 'object') return false;
-  const area = value as Record<string, unknown>;
-  return (
-    typeof area.id === 'string' &&
-    typeof area.name === 'string' &&
-    Array.isArray(area.buildings) &&
-    area.buildings.every(isBuilding)
-  );
-};
+const parseBuilding = (value: unknown): Building | null => {
+  if (!value || typeof value !== 'object') return null;
 
-const parseNumber = (value: unknown): number | null => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
+  const source = value as Record<string, unknown>;
+  const id = readBoundedString(source.id, MAX_ID_LENGTH);
+  const name = readBoundedString(source.name, MAX_NAME_LENGTH);
+  if (!id.ok || !name.ok || id.value == null || name.value == null) return null;
+
+  const building: Building = { id: id.value, name: name.value };
+
+  for (const field of ['entranceLat', 'entranceLng'] as const) {
+    const raw = source[field];
+    if (raw === undefined) continue;
+
+    const parsed = parseDecimal(raw);
+    const limit = field === 'entranceLat' ? 90 : 180;
+    if (parsed == null || parsed < -limit || parsed > limit) return null;
+    building[field] = parsed;
   }
-  return null;
+
+  return building;
+};
+
+const parseArea = (value: unknown): Area | null => {
+  if (!value || typeof value !== 'object') return null;
+
+  const source = value as Record<string, unknown>;
+  const id = readBoundedString(source.id, MAX_ID_LENGTH);
+  const name = readBoundedString(source.name, MAX_NAME_LENGTH);
+  if (!id.ok || !name.ok || id.value == null || name.value == null) return null;
+  if (!Array.isArray(source.buildings) || source.buildings.length > MAX_BUILDINGS_PER_AREA) {
+    return null;
+  }
+
+  const buildings: Building[] = [];
+  for (const item of source.buildings) {
+    const building = parseBuilding(item);
+    if (!building) return null;
+    buildings.push(building);
+  }
+
+  return { id: id.value, name: name.value, buildings };
 };
 
 // Simulated database import / persistence layer (Mock Data)
@@ -52,14 +77,17 @@ let mockAreas: Area[] = [
 ];
 
 export const importDataset = (req: Request, res: Response) => {
-    const { areaData } = req.body ?? {};
+  const areaData = parseArea(req.body?.areaData);
 
-    if (!isArea(areaData)) {
-      return res.status(400).json({ error: 'areaData must include id, name and a buildings array' });
-    }
+  if (!areaData) {
+    return res.status(400).json({ error: 'areaData must include id, name and a valid buildings array' });
+  }
+  if (mockAreas.length >= MAX_AREAS) {
+    return res.status(503).json({ error: 'Dataset is full' });
+  }
 
-    mockAreas.push(areaData);
-    res.status(201).json({ message: 'Dataset imported successfully' });
+  mockAreas.push(areaData);
+  res.status(201).json({ message: 'Dataset imported successfully' });
 };
 
 export const deleteMockData = (_req: Request, res: Response) => {
@@ -68,8 +96,8 @@ export const deleteMockData = (_req: Request, res: Response) => {
 };
 
 export const detectArea = (req: Request, res: Response) => {
-  const lat = parseNumber(req.body?.lat);
-  const lng = parseNumber(req.body?.lng);
+  const lat = parseDecimal(req.body?.lat);
+  const lng = parseDecimal(req.body?.lng);
 
   if (lat == null || lng == null) {
     return res.status(400).json({ error: 'lat and lng are required numbers' });
@@ -94,8 +122,14 @@ export const detectArea = (req: Request, res: Response) => {
 };
 
 export const searchDestinations = (req: Request, res: Response) => {
-  const query = String(req.query.query ?? '').toLowerCase().trim();
-  const areaId = req.query.areaId ? String(req.query.areaId) : undefined;
+  const queryResult = readBoundedString(req.query.query, MAX_QUERY_LENGTH);
+  const areaIdResult = readBoundedString(req.query.areaId, MAX_ID_LENGTH);
+  if (!queryResult.ok || !areaIdResult.ok) {
+    return res.status(400).json({ error: 'Invalid query parameters' });
+  }
+
+  const query = (queryResult.value ?? '').toLowerCase();
+  const areaId = areaIdResult.value ?? undefined;
 
   const areas = areaId ? mockAreas.filter(area => area.id === areaId) : mockAreas;
 

@@ -1,108 +1,134 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
+import { File, UploadType } from 'expo-file-system';
+import {
+  confirmPhotoUpload,
+  createPhotoUpload,
+  deleteStepPhoto,
+  getStepState,
+  saveStepState,
+  type StepState,
+} from '../api/steps';
 
 export type StepDetail = {
   title?: string;
   photoUri?: string;
+  photoKey?: string;
 };
 
-type PinStepState = {
-  details: Record<string, StepDetail>;
-  customSteps: string[];
-};
+type PinStepState = StepState;
 
-const STORAGE_PREFIX = 'pin-step-details:';
-const PHOTO_DIRECTORY = 'pin-photos';
 const PERSIST_DEBOUNCE_MS = 300;
+const MAX_TITLE_LENGTH = 200;
+const MAX_STEP_ENTRIES = 100;
+const MAX_STEP_ID_LENGTH = 80;
+const MAX_URI_LENGTH = 1000;
+const MAX_OBJECT_KEY_LENGTH = 500;
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const CONTENT_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-const storageKey = (pinId: string) => `${STORAGE_PREFIX}${pinId}`;
+const emptyState = (): PinStepState => ({ details: {}, customSteps: [], stepOrder: [] });
 
-const safeSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '_');
+const isSafePhotoUri = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length <= MAX_URI_LENGTH &&
+  (value.startsWith('https://') || value.startsWith('http://'));
 
-const getPhotoDirectory = (pinId: string) =>
-  new Directory(Paths.document, PHOTO_DIRECTORY, safeSegment(pinId));
+const readStrings = (value: unknown, maxLength: number): string[] =>
+  Array.isArray(value)
+    ? value
+        .filter(
+          (item): item is string =>
+            typeof item === 'string' && item.length > 0 && item.length <= maxLength
+        )
+        .slice(0, MAX_STEP_ENTRIES)
+    : [];
 
-const emptyState = (): PinStepState => ({ details: {}, customSteps: [] });
+const sanitizeState = (value: unknown): PinStepState => {
+  if (!value || typeof value !== 'object') return emptyState();
 
-const parseStoredState = (raw: string): PinStepState => {
-  const parsed = JSON.parse(raw) as unknown;
+  const candidate = value as Partial<PinStepState>;
+  const details: Record<string, StepDetail> = {};
 
-  if (!parsed || typeof parsed !== 'object') return emptyState();
+  if (candidate.details && typeof candidate.details === 'object' && !Array.isArray(candidate.details)) {
+    for (const [key, entry] of Object.entries(candidate.details)) {
+      if (Object.keys(details).length >= MAX_STEP_ENTRIES) break;
+      if (!key || key.length > MAX_STEP_ID_LENGTH || !entry || typeof entry !== 'object') continue;
 
-  // Older versions stored the details map directly, without custom steps.
-  if (!('details' in parsed)) {
-    return { details: parsed as Record<string, StepDetail>, customSteps: [] };
+      const item = entry as Record<string, unknown>;
+      const detail: StepDetail = {};
+      if (typeof item.title === 'string' && item.title.length <= MAX_TITLE_LENGTH) {
+        detail.title = item.title;
+      }
+      if (isSafePhotoUri(item.photoUri)) detail.photoUri = item.photoUri;
+      if (typeof item.photoKey === 'string' && item.photoKey.length <= MAX_OBJECT_KEY_LENGTH) {
+        detail.photoKey = item.photoKey;
+      }
+      if (detail.title !== undefined || detail.photoUri !== undefined || detail.photoKey !== undefined) {
+        details[key] = detail;
+      }
+    }
   }
 
-  const candidate = parsed as Partial<PinStepState>;
   return {
-    details:
-      candidate.details && typeof candidate.details === 'object' ? candidate.details : {},
-    customSteps: Array.isArray(candidate.customSteps)
-      ? candidate.customSteps.filter((id): id is string => typeof id === 'string')
-      : [],
+    details,
+    customSteps: readStrings(candidate.customSteps, MAX_STEP_ID_LENGTH),
+    stepOrder: readStrings(candidate.stepOrder, MAX_STEP_ID_LENGTH),
   };
 };
 
 export const usePinStepDetails = (pinId: string) => {
   const [state, setState] = useState<PinStepState>(emptyState);
   const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const stateRef = useRef<PinStepState>(emptyState());
-  const readyRef = useRef(false);
+  const skipPersistRef = useRef(false);
+  const persistEnabledRef = useRef(true);
 
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
   useEffect(() => {
-    readyRef.current = ready;
-  }, [ready]);
-
-  useEffect(() => {
     let cancelled = false;
 
     setReady(false);
+    setError(null);
     setState(emptyState());
     stateRef.current = emptyState();
+    skipPersistRef.current = false;
+    persistEnabledRef.current = true;
 
-    AsyncStorage.getItem(storageKey(pinId))
-      .then((raw) => {
+    getStepState(pinId)
+      .then((loaded) => {
         if (cancelled) return;
-        if (raw) {
-          try {
-            setState(parseStoredState(raw));
-          } catch {
-            setState(emptyState());
-          }
-        }
+        skipPersistRef.current = true;
+        setState(sanitizeState(loaded));
         setReady(true);
       })
       .catch(() => {
         if (cancelled) return;
-        setState(emptyState());
+        persistEnabledRef.current = false;
+        setError('Could not load saved steps. Check your connection and try again.');
         setReady(true);
       });
 
     return () => {
       cancelled = true;
-      // Flush pending edits when the pin changes or the screen unmounts.
-      if (readyRef.current) {
-        AsyncStorage.setItem(storageKey(pinId), JSON.stringify(stateRef.current)).catch((err) => {
-          console.warn('Could not save step details', err);
-        });
-      }
     };
   }, [pinId]);
 
-  // Persist changes shortly after they happen so typing feels instant.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !persistEnabledRef.current) return;
+    if (skipPersistRef.current) {
+      skipPersistRef.current = false;
+      return;
+    }
+
     const timeout = setTimeout(() => {
-      AsyncStorage.setItem(storageKey(pinId), JSON.stringify(state)).catch((err) => {
-        console.warn('Could not save step details', err);
-      });
+      saveStepState(pinId, state)
+        .then(() => setError(null))
+        .catch(() => setError('Could not save step changes.'));
     }, PERSIST_DEBOUNCE_MS);
 
     return () => clearTimeout(timeout);
@@ -119,13 +145,17 @@ export const usePinStepDetails = (pinId: string) => {
   );
 
   const setTitle = useCallback((stepKey: string, title: string) => {
-    setState((prev) => ({
-      ...prev,
-      details: {
-        ...prev.details,
-        [stepKey]: { ...(prev.details[stepKey] ?? {}), title },
-      },
-    }));
+    setState((prev) => {
+      const next: PinStepState = {
+        ...prev,
+        details: {
+          ...prev.details,
+          [stepKey]: { ...(prev.details[stepKey] ?? {}), title },
+        },
+      };
+      stateRef.current = next;
+      return next;
+    });
   }, []);
 
   const resetTitle = useCallback((stepKey: string) => {
@@ -134,7 +164,12 @@ export const usePinStepDetails = (pinId: string) => {
       if (!current) return prev;
       const nextDetail: StepDetail = { ...current };
       delete nextDetail.title;
-      return { ...prev, details: { ...prev.details, [stepKey]: nextDetail } };
+      const next: PinStepState = {
+        ...prev,
+        details: { ...prev.details, [stepKey]: nextDetail },
+      };
+      stateRef.current = next;
+      return next;
     });
   }, []);
 
@@ -144,6 +179,7 @@ export const usePinStepDetails = (pinId: string) => {
       const next: PinStepState = {
         ...prev,
         customSteps: [...prev.customSteps, id],
+        stepOrder: [...prev.stepOrder, id],
       };
       stateRef.current = next;
       return next;
@@ -151,30 +187,59 @@ export const usePinStepDetails = (pinId: string) => {
     return id;
   }, []);
 
-  const removeStep = useCallback((stepKey: string) => {
-    const photoUri = stateRef.current.details[stepKey]?.photoUri;
-
+  const syncStepOrder = useCallback((keys: string[]) => {
     setState((prev) => {
-      if (!prev.customSteps.includes(stepKey)) return prev;
-      const nextDetails = { ...prev.details };
-      delete nextDetails[stepKey];
-      const next: PinStepState = {
-        details: nextDetails,
-        customSteps: prev.customSteps.filter((id) => id !== stepKey),
-      };
+      const known = new Set(keys);
+      const kept = prev.stepOrder.filter((key) => known.has(key));
+      const missing = keys.filter((key) => !kept.includes(key));
+      if (kept.length === prev.stepOrder.length && missing.length === 0) return prev;
+      const next: PinStepState = { ...prev, stepOrder: [...kept, ...missing] };
       stateRef.current = next;
       return next;
     });
-
-    if (photoUri) {
-      try {
-        const file = new File(photoUri);
-        if (file.exists) file.delete();
-      } catch (err) {
-        console.warn('Could not delete step photo', err);
-      }
-    }
   }, []);
+
+  const moveStep = useCallback((stepKey: string, direction: -1 | 1) => {
+    setState((prev) => {
+      const index = prev.stepOrder.indexOf(stepKey);
+      if (index < 0) return prev;
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= prev.stepOrder.length) return prev;
+      const stepOrder = [...prev.stepOrder];
+      const [moved] = stepOrder.splice(index, 1);
+      stepOrder.splice(nextIndex, 0, moved);
+      const next: PinStepState = { ...prev, stepOrder };
+      stateRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const removeStep = useCallback(
+    (stepKey: string) => {
+      const photoKey = stateRef.current.details[stepKey]?.photoKey;
+
+      setState((prev) => {
+        if (!prev.customSteps.includes(stepKey)) return prev;
+        const nextDetails = { ...prev.details };
+        delete nextDetails[stepKey];
+        const next: PinStepState = {
+          ...prev,
+          details: nextDetails,
+          customSteps: prev.customSteps.filter((id) => id !== stepKey),
+          stepOrder: prev.stepOrder.filter((id) => id !== stepKey),
+        };
+        stateRef.current = next;
+        return next;
+      });
+
+      if (photoKey) {
+        void deleteStepPhoto(pinId, stepKey).catch(() => {
+          setError('Could not remove a stored photo.');
+        });
+      }
+    },
+    [pinId]
+  );
 
   const capturePhoto = useCallback(
     async (stepKey: string) => {
@@ -194,81 +259,99 @@ export const usePinStepDetails = (pinId: string) => {
       const asset = result.assets?.[0];
       if (!asset?.uri) return null;
 
-      const directory = getPhotoDirectory(pinId);
-      if (!directory.exists) {
-        directory.create({ intermediates: true, idempotent: true });
+      const contentType = CONTENT_TYPES.has(asset.mimeType ?? '') ? asset.mimeType! : 'image/jpeg';
+      const source = new File(asset.uri);
+      const size = source.info().size ?? 0;
+      if (size <= 0 || size > MAX_PHOTO_BYTES) {
+        throw new Error('The photo is too large. Please try again.');
       }
 
-      const destination = new File(directory, `${safeSegment(stepKey)}-${Date.now()}.jpg`);
+      const upload = await createPhotoUpload(pinId, { stepKey, contentType, size });
+      const response = await source.upload(upload.uploadUrl, {
+        httpMethod: 'PUT',
+        uploadType: UploadType.BINARY_CONTENT,
+        mimeType: contentType,
+        headers: { 'Content-Type': contentType },
+      });
 
-      const source = new File(asset.uri);
-      await source.copy(destination);
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error('Could not upload the photo. Please try again.');
+      }
 
-      const previousUri = stateRef.current.details[stepKey]?.photoUri;
+      const photo = await confirmPhotoUpload(pinId, {
+        stepKey,
+        key: upload.key,
+        contentType,
+        size,
+      });
 
       setState((prev) => {
         const next: PinStepState = {
           ...prev,
           details: {
             ...prev.details,
-            [stepKey]: { ...(prev.details[stepKey] ?? {}), photoUri: destination.uri },
+            [stepKey]: {
+              ...(prev.details[stepKey] ?? {}),
+              photoUri: photo.url,
+              photoKey: photo.key,
+            },
           },
         };
         stateRef.current = next;
         return next;
       });
 
-      // Remove the replaced photo after the new one is on disk. Unique file
-      // names also force React Native's Image cache to show the new picture.
-      if (previousUri && previousUri !== destination.uri) {
-        try {
-          const previousFile = new File(previousUri);
-          if (previousFile.exists) previousFile.delete();
-        } catch (err) {
-          console.warn('Could not delete replaced step photo', err);
-        }
+      try {
+        if (source.exists) source.delete();
+      } catch {
+        setError('Photo uploaded, but the temporary file could not be cleaned up.');
       }
 
-      return destination.uri;
+      return photo.url;
     },
     [pinId]
   );
 
-  const removePhoto = useCallback((stepKey: string) => {
-    const uri = stateRef.current.details[stepKey]?.photoUri;
+  const removePhoto = useCallback(
+    (stepKey: string) => {
+      const detail = stateRef.current.details[stepKey];
+      if (!detail?.photoUri) return;
 
-    setState((prev) => {
-      const current = prev.details[stepKey];
-      if (!current?.photoUri) return prev;
-      const next: PinStepState = {
-        ...prev,
-        details: {
-          ...prev.details,
-          [stepKey]: { ...current, photoUri: undefined },
-        },
-      };
-      stateRef.current = next;
-      return next;
-    });
+      setState((prev) => {
+        const current = prev.details[stepKey];
+        if (!current?.photoUri) return prev;
+        const nextDetail: StepDetail = { ...current };
+        delete nextDetail.photoUri;
+        delete nextDetail.photoKey;
+        const next: PinStepState = {
+          ...prev,
+          details: { ...prev.details, [stepKey]: nextDetail },
+        };
+        stateRef.current = next;
+        return next;
+      });
 
-    if (uri) {
-      try {
-        const file = new File(uri);
-        if (file.exists) file.delete();
-      } catch (err) {
-        console.warn('Could not delete step photo', err);
+      if (detail.photoKey) {
+        void deleteStepPhoto(pinId, stepKey).catch(() => {
+          setError('Could not remove a stored photo.');
+        });
       }
-    }
-  }, []);
+    },
+    [pinId]
+  );
 
   return {
     ready,
+    error,
     customSteps: state.customSteps,
+    stepOrder: state.stepOrder,
     getTitle,
     getPhotoUri,
     setTitle,
     resetTitle,
     addStep,
+    syncStepOrder,
+    moveStep,
     removeStep,
     capturePhoto,
     removePhoto,

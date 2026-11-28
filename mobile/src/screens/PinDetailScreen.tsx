@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   Platform,
   Pressable,
   ScrollView,
@@ -10,6 +13,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useLocation } from '../hooks/useLocation';
 import { usePinStepDetails } from '../hooks/usePinStepDetails';
@@ -33,12 +37,16 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
   const { location, errorMsg } = useLocation();
   const {
     ready,
+    error: stepsError,
     customSteps,
+    stepOrder,
     getTitle,
     getPhotoUri,
     setTitle,
     resetTitle,
     addStep,
+    syncStepOrder,
+    moveStep,
     removeStep,
     capturePhoto,
     removePhoto,
@@ -46,6 +54,13 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
   const [pendingStep, setPendingStep] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [newStepKey, setNewStepKey] = useState<string | null>(null);
+  const [activePhotoStep, setActivePhotoStep] = useState(0);
+  const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
+  const photoScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const viewerScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const photoWidth = Math.max(280, windowWidth - 56);
+  const viewerHeight = Math.max(320, windowHeight - 170);
 
   const coords = { latitude: pin.latitude, longitude: pin.longitude };
   const userCoords = location
@@ -121,7 +136,7 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
     ];
   }, [bearing, distance, pin.address, pin.name, pin.notes, userCoords]);
 
-  const steps = useMemo<Step[]>(
+  const baseSteps = useMemo<Step[]>(
     () => [
       ...generatedSteps,
       ...customSteps.map((key) => ({ key, title: 'New step', custom: true })),
@@ -129,9 +144,39 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
     [customSteps, generatedSteps]
   );
 
+  const steps = useMemo<Step[]>(() => {
+    const byKey = new Map(baseSteps.map((step) => [step.key, step]));
+    const ordered = stepOrder
+      .map((key) => byKey.get(key))
+      .filter((step): step is Step => Boolean(step));
+    const missing = baseSteps.filter((step) => !stepOrder.includes(step.key));
+    return [...ordered, ...missing];
+  }, [baseSteps, stepOrder]);
+
+  React.useEffect(() => {
+    if (ready) syncStepOrder(baseSteps.map((step) => step.key));
+  }, [baseSteps, ready, syncStepOrder]);
+
+  React.useEffect(() => {
+    setActivePhotoStep((prev) => Math.min(prev, Math.max(0, steps.length - 1)));
+  }, [steps.length]);
+
+  const scrollToStep = (index: number, animated = true) => {
+    const clamped = Math.max(0, Math.min(index, steps.length - 1));
+    photoScrollRef.current?.scrollTo({ x: clamped * photoWidth, animated });
+    viewerScrollRef.current?.scrollTo({ x: clamped * windowWidth, animated });
+    setActivePhotoStep(clamped);
+  };
+
+  const openPhotoViewer = (index: number) => {
+    scrollToStep(index, false);
+    setPhotoViewerOpen(true);
+  };
+
   const handleAddStep = () => {
     const key = addStep();
     setNewStepKey(key);
+    setTimeout(() => scrollToStep(steps.length), 50);
   };
 
   const handleTakePhoto = async (stepKey: string) => {
@@ -148,7 +193,22 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
     }
   };
 
+  const handlePhotoMomentumEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const index = Math.round(event.nativeEvent.contentOffset.x / photoWidth);
+    const clamped = Math.max(0, Math.min(index, steps.length - 1));
+    setActivePhotoStep(clamped);
+    viewerScrollRef.current?.scrollTo({ x: clamped * windowWidth, animated: false });
+  };
+
+  const handleViewerMomentumEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const index = Math.round(event.nativeEvent.contentOffset.x / windowWidth);
+    const clamped = Math.max(0, Math.min(index, steps.length - 1));
+    setActivePhotoStep(clamped);
+    photoScrollRef.current?.scrollTo({ x: clamped * photoWidth, animated: false });
+  };
+
   const cameraBusy = pendingStep != null;
+  const activeStep = steps[activePhotoStep] ?? steps[0];
 
   return (
     <KeyboardAvoidingView
@@ -200,18 +260,106 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
           )}
         </View>
 
-        <Text style={styles.stepsHeading}>Steps to get there</Text>
+        <View style={styles.stepsHeaderRow}>
+          <Text style={styles.stepsHeading}>Steps to get there</Text>
+          <Text style={styles.stepsCount}>{activePhotoStep + 1}/{steps.length}</Text>
+        </View>
         <Text style={styles.stepsHint}>
-          Tap a step title to rename it. Attach a picture to remember each step.
+          Swipe photos right for next, left for previous. Reorder steps below.
         </Text>
-        {photoError ? <Text style={styles.errorBanner}>{photoError}</Text> : null}
+        {photoError || stepsError ? (
+          <Text style={styles.errorBanner}>{photoError ?? stepsError}</Text>
+        ) : null}
+
+        <View style={styles.card}>
+          <ScrollView
+            ref={photoScrollRef}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            onMomentumScrollEnd={handlePhotoMomentumEnd}
+            accessibilityLabel="Step photos. Swipe right for next, left for previous."
+            style={styles.swipeCarousel}
+          >
+            {steps.map((step, index) => {
+              const photoUri = getPhotoUri(step.key);
+              const isPending = pendingStep === step.key;
+              return (
+                <View key={step.key} style={[styles.swipePage, { width: photoWidth }]}>
+                  {photoUri ? (
+                    <Pressable
+                      onPress={() => openPhotoViewer(index)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open full screen photo for step ${index + 1}`}
+                    >
+                      <Image
+                        key={photoUri}
+                        source={{ uri: photoUri }}
+                        style={styles.stepPhoto}
+                        resizeMode="cover"
+                      />
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => handleTakePhoto(step.key)}
+                      disabled={cameraBusy || !ready}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Take picture for step ${index + 1}`}
+                      style={[styles.photoPlaceholder, (cameraBusy || !ready) && styles.buttonDisabled]}
+                    >
+                      {isPending ? (
+                        <ActivityIndicator size="small" color="#155724" />
+                      ) : (
+                        <Text style={styles.photoButtonText}>Take picture</Text>
+                      )}
+                    </Pressable>
+                  )}
+                </View>
+              );
+            })}
+          </ScrollView>
+
+          <View style={styles.photoCaption}>
+            <Text style={styles.photoCaptionStep}>Step {activePhotoStep + 1}</Text>
+            <Text style={styles.photoCaptionText}>
+              {activeStep ? getTitle(activeStep.key, activeStep.title) : ''}
+            </Text>
+          </View>
+
+          <View style={styles.photoActions}>
+            <Pressable
+              onPress={() => activeStep && handleTakePhoto(activeStep.key)}
+              disabled={cameraBusy || !ready || !activeStep}
+              accessibilityRole="button"
+              accessibilityLabel={getPhotoUri(activeStep?.key ?? '') ? 'Retake picture for current step' : 'Take picture for current step'}
+              style={[styles.photoActionButton, (cameraBusy || !ready || !activeStep) && styles.buttonDisabled]}
+            >
+              {pendingStep === activeStep?.key ? (
+                <ActivityIndicator size="small" color="#155724" />
+              ) : (
+                <Text style={styles.photoActionText}>
+                  {activeStep && getPhotoUri(activeStep.key) ? 'Retake picture' : 'Take picture'}
+                </Text>
+              )}
+            </Pressable>
+            {activeStep && getPhotoUri(activeStep.key) ? (
+              <Pressable
+                onPress={() => removePhoto(activeStep.key)}
+                disabled={cameraBusy || !ready}
+                accessibilityRole="button"
+                accessibilityLabel="Remove picture for current step"
+                style={[styles.photoActionButton, styles.removePhotoButton, (cameraBusy || !ready) && styles.buttonDisabled]}
+              >
+                <Text style={[styles.photoActionText, styles.removePhotoText]}>Remove</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
 
         {steps.map((step, index) => {
-          const photoUri = getPhotoUri(step.key);
-          const isPending = pendingStep === step.key;
-
+          const isActive = index === activePhotoStep;
           return (
-            <View key={step.key} style={styles.card}>
+            <View key={step.key} style={[styles.card, isActive && styles.activeStepCard]}>
               <View style={styles.stepHeader}>
                 <View style={styles.stepNumber}>
                   <Text style={styles.stepNumberText}>{index + 1}</Text>
@@ -220,6 +368,7 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
                   style={styles.stepTitleInput}
                   value={getTitle(step.key, step.title)}
                   onChangeText={(text) => setTitle(step.key, text)}
+                  onFocus={() => scrollToStep(index)}
                   onBlur={() => {
                     if (!getTitle(step.key, step.title).trim()) resetTitle(step.key);
                     if (newStepKey === step.key) setNewStepKey(null);
@@ -231,71 +380,45 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
                   selectTextOnFocus
                   accessibilityLabel={`Title for step ${index + 1}`}
                 />
+              </View>
+              <View style={styles.stepControls}>
+                <Pressable
+                  onPress={() => { moveStep(step.key, -1); if (isActive) scrollToStep(index - 1); }}
+                  disabled={!ready || index === 0}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Move step ${index + 1} up`}
+                  style={[styles.stepControlButton, (!ready || index === 0) && styles.buttonDisabled]}
+                >
+                  <Text style={styles.stepControlText}>↑</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => { moveStep(step.key, 1); if (isActive) scrollToStep(index + 1); }}
+                  disabled={!ready || index === steps.length - 1}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Move step ${index + 1} down`}
+                  style={[styles.stepControlButton, (!ready || index === steps.length - 1) && styles.buttonDisabled]}
+                >
+                  <Text style={styles.stepControlText}>↓</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => scrollToStep(index)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show photo for step ${index + 1}`}
+                  style={styles.stepControlButton}
+                >
+                  <Text style={styles.stepControlText}>Photo</Text>
+                </Pressable>
                 {step.custom ? (
                   <Pressable
                     onPress={() => removeStep(step.key)}
                     accessibilityRole="button"
                     accessibilityLabel={`Remove step ${index + 1}`}
-                    hitSlop={8}
-                    style={styles.removeStepButton}
+                    style={[styles.stepControlButton, styles.removeStepButton]}
                   >
-                    <Text style={styles.removeStepText}>✕</Text>
+                    <Text style={styles.removeStepText}>Remove</Text>
                   </Pressable>
                 ) : null}
               </View>
-
-              {photoUri ? (
-                <View style={styles.photoBlock}>
-                  <Image
-                    key={photoUri}
-                    source={{ uri: photoUri }}
-                    style={styles.stepPhoto}
-                    resizeMode="cover"
-                  />
-                  <View style={styles.photoActions}>
-                    <Pressable
-                      onPress={() => handleTakePhoto(step.key)}
-                      disabled={cameraBusy || !ready}
-                      style={[
-                        styles.photoActionButton,
-                        (cameraBusy || !ready) && styles.buttonDisabled,
-                      ]}
-                    >
-                      {isPending ? (
-                        <ActivityIndicator size="small" color="#155724" />
-                      ) : (
-                        <Text style={styles.photoActionText}>Retake picture</Text>
-                      )}
-                    </Pressable>
-                    <Pressable
-                      onPress={() => removePhoto(step.key)}
-                      disabled={cameraBusy || !ready}
-                      style={[
-                        styles.photoActionButton,
-                        styles.removePhotoButton,
-                        (cameraBusy || !ready) && styles.buttonDisabled,
-                      ]}
-                    >
-                      <Text style={[styles.photoActionText, styles.removePhotoText]}>Remove</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : (
-                <Pressable
-                  onPress={() => handleTakePhoto(step.key)}
-                  disabled={cameraBusy || !ready}
-                  style={[styles.photoButton, (cameraBusy || !ready) && styles.buttonDisabled]}
-                >
-                  {isPending ? (
-                    <>
-                      <ActivityIndicator size="small" color="#155724" />
-                      <Text style={styles.photoButtonText}>Opening camera…</Text>
-                    </>
-                  ) : (
-                    <Text style={styles.photoButtonText}>Take picture</Text>
-                  )}
-                </Pressable>
-              )}
             </View>
           );
         })}
@@ -315,6 +438,60 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
           live traffic or turn-by-turn road routing.
         </Text>
       </ScrollView>
+
+      <Modal visible={photoViewerOpen} animationType="fade" onRequestClose={() => setPhotoViewerOpen(false)}>
+        <View style={styles.viewerContainer}>
+          <View style={styles.viewerHeader}>
+            <Pressable
+              onPress={() => setPhotoViewerOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Close full screen photo"
+              style={styles.viewerCloseButton}
+            >
+              <Text style={styles.viewerCloseText}>Close</Text>
+            </Pressable>
+            <Text style={styles.viewerCount}>{activePhotoStep + 1}/{steps.length}</Text>
+          </View>
+
+          <ScrollView
+            ref={viewerScrollRef}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            onMomentumScrollEnd={handleViewerMomentumEnd}
+            contentOffset={{ x: activePhotoStep * windowWidth, y: 0 }}
+            accessibilityLabel="Full screen step photos"
+          >
+            {steps.map((step, index) => {
+              const photoUri = getPhotoUri(step.key);
+              return (
+                <View key={step.key} style={[styles.viewerSlide, { width: windowWidth }]}>
+                  {photoUri ? (
+                    <Image
+                      key={photoUri}
+                      source={{ uri: photoUri }}
+                      style={[styles.viewerPhoto, { width: windowWidth, height: viewerHeight }]}
+                      resizeMode="contain"
+                      accessibilityLabel={`Full screen photo for step ${index + 1}`}
+                    />
+                  ) : (
+                    <View style={[styles.viewerPlaceholder, { width: windowWidth - 32, height: viewerHeight }]}>
+                      <Text style={styles.viewerPlaceholderText}>No picture for this step</Text>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+          </ScrollView>
+
+          <View style={styles.viewerCaption}>
+            <Text style={styles.viewerCaptionStep}>Step {activePhotoStep + 1}</Text>
+            <Text style={styles.viewerCaptionText}>
+              {activeStep ? getTitle(activeStep.key, activeStep.title) : ''}
+            </Text>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 };
@@ -341,8 +518,11 @@ const styles = StyleSheet.create({
   value: { fontSize: 15, color: '#222', marginTop: 2 },
   summaryDistance: { fontSize: 32, fontWeight: '700', color: '#155724' },
   summaryText: { fontSize: 14, color: '#333', marginTop: 4 },
-  stepsHeading: { fontSize: 18, fontWeight: '700', color: '#155724', marginTop: 4 },
+  stepsHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  stepsHeading: { fontSize: 18, fontWeight: '700', color: '#155724' },
+  stepsCount: { fontSize: 13, fontWeight: '700', color: '#155724' },
   stepsHint: { fontSize: 13, color: '#666', marginBottom: 2 },
+  activeStepCard: { borderWidth: 2, borderColor: '#155724' },
   stepHeader: { flexDirection: 'row', alignItems: 'center' },
   stepNumber: {
     width: 26,
@@ -364,15 +544,17 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 2,
   },
-  removeStepButton: {
-    marginLeft: 8,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#fdecea',
+  stepControls: { flexDirection: 'row', gap: 8, marginTop: 12, flexWrap: 'wrap' },
+  stepControlButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#155724',
+    backgroundColor: '#fff',
   },
+  stepControlText: { color: '#155724', fontSize: 13, fontWeight: '600' },
+  removeStepButton: { borderColor: '#b00020', backgroundColor: '#fdecea' },
   removeStepText: { color: '#b00020', fontSize: 13, fontWeight: '700' },
   addStepButton: {
     borderWidth: 1,
@@ -384,8 +566,23 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   addStepButtonText: { color: '#155724', fontSize: 15, fontWeight: '700' },
-  photoBlock: { marginTop: 12 },
-  stepPhoto: { width: '100%', height: 200, borderRadius: 10, backgroundColor: '#e0e0e0' },
+  swipeCarousel: { width: '100%' },
+  swipePage: { paddingRight: 0 },
+  stepPhoto: { width: '100%', height: 340, borderRadius: 10, backgroundColor: '#e0e0e0' },
+  photoPlaceholder: {
+    width: '100%',
+    height: 340,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#155724',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#f7fbf7',
+  },
+  photoCaption: { marginTop: 12 },
+  photoCaptionStep: { fontSize: 12, color: '#777', textTransform: 'uppercase', fontWeight: '700' },
+  photoCaptionText: { fontSize: 15, color: '#222', marginTop: 2 },
   photoActions: { flexDirection: 'row', gap: 10, marginTop: 10 },
   photoActionButton: {
     flex: 1,
@@ -398,18 +595,6 @@ const styles = StyleSheet.create({
   photoActionText: { color: '#155724', fontSize: 14, fontWeight: '600' },
   removePhotoButton: { borderColor: '#b00020' },
   removePhotoText: { color: '#b00020' },
-  photoButton: {
-    marginTop: 12,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#155724',
-    borderRadius: 10,
-    paddingVertical: 14,
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 8,
-  },
   photoButtonText: { color: '#155724', fontSize: 15, fontWeight: '600' },
   buttonDisabled: { opacity: 0.5 },
   errorBanner: {
@@ -420,4 +605,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   disclaimer: { fontSize: 12, color: '#777', textAlign: 'center', paddingHorizontal: 8 },
+  viewerContainer: { flex: 1, backgroundColor: '#000' },
+  viewerHeader: {
+    paddingTop: 52,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  viewerCloseButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  viewerCloseText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  viewerCount: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  viewerSlide: { alignItems: 'center', justifyContent: 'center' },
+  viewerPhoto: { backgroundColor: '#000' },
+  viewerPlaceholder: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewerPlaceholderText: { color: '#fff', fontSize: 16 },
+  viewerCaption: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 28 },
+  viewerCaptionStep: { color: '#b7d7b9', fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
+  viewerCaptionText: { color: '#fff', fontSize: 18, fontWeight: '600', marginTop: 4 },
 });

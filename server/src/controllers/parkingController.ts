@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { distanceMeters, type Coords } from '../utils/geo';
+import { parseDecimal, readBoundedString } from '../utils/validation';
 
 type ParkingLotGeometry = {
   id: string;
@@ -18,28 +19,31 @@ type Bounds = {
 };
 
 type OverpassElement = {
-  type?: string;
-  id?: number;
-  lat?: number;
-  lon?: number;
-  center?: { lat?: number; lon?: number };
-  tags?: Record<string, string>;
+  type?: unknown;
+  id?: unknown;
+  lat?: unknown;
+  lon?: unknown;
+  center?: { lat?: unknown; lon?: unknown };
+  tags?: Record<string, unknown>;
 };
 
 type PhotonFeature = {
   properties?: {
-    osm_type?: string;
-    osm_id?: number;
-    name?: string;
-    street?: string;
-    city?: string;
+    osm_type?: unknown;
+    osm_id?: unknown;
+    name?: unknown;
+    street?: unknown;
+    city?: unknown;
   };
-  geometry?: { coordinates?: [number, number] };
+  geometry?: { coordinates?: unknown };
 };
 
 const DEFAULT_RADIUS_METERS = 1000;
 const MAX_RADIUS_METERS = 5000;
 const MAX_RESULTS = 100;
+const MAX_UPSTREAM_ELEMENTS = 1000;
+const MAX_PARKING_NAME_LENGTH = 120;
+const MAX_OSM_ID_LENGTH = 40;
 // Reject requests that would ask Overpass for a huge slice of the planet.
 const MAX_BBOX_SPAN_DEGREES = 0.5;
 // Parking lots do not move, so keep responses for a day. Bounds are snapped to
@@ -63,24 +67,15 @@ const PHOTON_URL = 'https://photon.komoot.io/api/';
 
 const cache = new Map<string, { expiresAt: number; parkingLots: ParkingLotGeometry[] }>();
 
-const parseNumber = (value: unknown): number | null => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-};
-
 const parseBounds = (value: unknown): Bounds | null => {
   if (typeof value !== 'string' || value.trim() === '') return null;
 
-  const parts = value.split(',').map((part) => Number(part.trim()));
-  if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) {
+  const parts = value.split(',').map((part) => parseDecimal(part));
+  if (parts.length !== 4 || parts.some((part) => part == null)) {
     return null;
   }
 
-  const [south, west, north, east] = parts;
+  const [south, west, north, east] = parts as number[];
   return { south, west, north, east };
 };
 
@@ -185,19 +180,41 @@ const firstSuccess = <T,>(promises: Promise<T>[]): Promise<T | null> =>
     }
   });
 
-const elementToGeometry = (element: OverpassElement): ParkingLotGeometry[] => {
+const readOsmId = (value: unknown): string | null => {
+  const candidate = typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
+  const result = readBoundedString(candidate, MAX_OSM_ID_LENGTH);
+  return result.ok ? result.value : null;
+};
+
+const toParkingLot = (
+  latitude: unknown,
+  longitude: unknown,
+  name: unknown,
+  id: string
+): ParkingLotGeometry | null => {
+  if (typeof latitude !== 'number' || !Number.isFinite(latitude)) return null;
+  if (typeof longitude !== 'number' || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+
+  const cleanName = typeof name === 'string' ? readBoundedString(name, MAX_PARKING_NAME_LENGTH) : null;
+  if (cleanName && !cleanName.ok) return null;
+
+  return { id, name: cleanName?.value ?? 'Parking', latitude, longitude };
+};
+
+const elementToGeometry = (element: OverpassElement, index: number): ParkingLotGeometry[] => {
   const latitude = element.center?.lat ?? element.lat;
   const longitude = element.center?.lon ?? element.lon;
 
-  if (latitude == null || longitude == null) return [];
-
-  const name = element.tags?.name?.trim();
+  const type = readBoundedString(element.type, MAX_OSM_ID_LENGTH);
+  const osmId = readOsmId(element.id);
   const id =
-    element.type != null && element.id != null
-      ? `${element.type}/${element.id}`
-      : `${latitude.toFixed(5)},${longitude.toFixed(5)}`;
+    type.ok && type.value != null && osmId != null
+      ? `${type.value}/${osmId}`
+      : `overpass/${index}`;
 
-  return [{ id, name: name || 'Parking', latitude, longitude }];
+  const lot = toParkingLot(latitude, longitude, element.tags?.name, id);
+  return lot ? [lot] : [];
 };
 
 const fetchFromOverpass = async (bounds: Bounds): Promise<ParkingLotGeometry[] | null> => {
@@ -231,7 +248,11 @@ const fetchFromOverpass = async (bounds: Bounds): Promise<ParkingLotGeometry[] |
         throw new Error(`Overpass ${endpoint} returned an unexpected payload`);
       }
 
-      return dedupe(data.elements.flatMap(elementToGeometry));
+      return dedupe(
+        data.elements
+          .slice(0, MAX_UPSTREAM_ELEMENTS)
+          .flatMap((element, index) => elementToGeometry(element, index))
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -274,18 +295,21 @@ const fetchFromPhoton = async (bounds: Bounds): Promise<ParkingLotGeometry[] | n
     if (!Array.isArray(data.features)) return null;
 
     return dedupe(
-      data.features.flatMap((feature, index): ParkingLotGeometry[] => {
-        const [longitude, latitude] = feature.geometry?.coordinates ?? [];
-        if (latitude == null || longitude == null) return [];
+      data.features.slice(0, MAX_UPSTREAM_ELEMENTS).flatMap((feature, index): ParkingLotGeometry[] => {
+        const coordinates = feature.geometry?.coordinates;
+        const longitude = Array.isArray(coordinates) ? coordinates[0] : undefined;
+        const latitude = Array.isArray(coordinates) ? coordinates[1] : undefined;
 
         const properties = feature.properties ?? {};
-        const name = properties.name?.trim();
+        const osmType = readBoundedString(properties.osm_type, MAX_OSM_ID_LENGTH);
+        const osmId = readOsmId(properties.osm_id);
         const id =
-          properties.osm_type != null && properties.osm_id != null
-            ? `${properties.osm_type}/${properties.osm_id}`
-            : `photon/${latitude.toFixed(5)},${longitude.toFixed(5)}/${index}`;
+          osmType.ok && osmType.value != null && osmId != null
+            ? `${osmType.value}/${osmId}`
+            : `photon/${index}`;
 
-        return [{ id, name: name || 'Parking', latitude, longitude }];
+        const lot = toParkingLot(latitude, longitude, properties.name, id);
+        return lot ? [lot] : [];
       })
     );
   } catch (err) {
@@ -313,8 +337,8 @@ const storeCache = (key: string, parkingLots: ParkingLotGeometry[]) => {
 };
 
 export const searchParking = async (req: Request, res: Response) => {
-  const lat = parseNumber(req.query.lat);
-  const lng = parseNumber(req.query.lng);
+  const lat = parseDecimal(req.query.lat);
+  const lng = parseDecimal(req.query.lng);
 
   if (lat == null || lng == null) {
     return res.status(400).json({ error: 'lat and lng are required numbers' });
@@ -324,7 +348,7 @@ export const searchParking = async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Coordinates are out of range' });
   }
 
-  const radius = clampRadius(parseNumber(req.query.radius));
+  const radius = clampRadius(parseDecimal(req.query.radius));
   const center = { latitude: lat, longitude: lng };
 
   const requestedBounds = req.query.bbox != null ? parseBounds(req.query.bbox) : null;

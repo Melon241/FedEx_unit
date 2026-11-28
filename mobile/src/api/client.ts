@@ -1,4 +1,4 @@
-import { API_CANDIDATES } from '../config';
+import { API_CANDIDATES, API_TOKEN, shouldProbeApiHost } from '../config';
 
 type FetchRequestOptions = {
   method?: string;
@@ -48,14 +48,17 @@ const resolveBaseUrl = async (): Promise<string> => {
   if (resolving) return resolving;
 
   resolving = (async () => {
-    for (const candidate of API_CANDIDATES) {
-      if (await probe(candidate)) {
-        resolvedBaseUrl = candidate;
-        return candidate;
+    if (shouldProbeApiHost()) {
+      for (const candidate of API_CANDIDATES) {
+        if (await probe(candidate)) {
+          resolvedBaseUrl = candidate;
+          return candidate;
+        }
       }
     }
-    // Do not cache a failed resolution: the server may come online later.
-    return API_CANDIDATES[0];
+
+    resolvedBaseUrl = API_CANDIDATES[0];
+    return resolvedBaseUrl;
   })().finally(() => {
     resolving = null;
   });
@@ -68,9 +71,12 @@ export const getApiBaseUrl = () => resolveBaseUrl();
 export const apiFetch = async (path: string, options?: RequestOptions): Promise<FetchResult> => {
   const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options ?? {};
   const baseUrl = await resolveBaseUrl();
+  const headers = { ...(fetchOptions.headers ?? {}) };
+  if (API_TOKEN) headers.Authorization = `Bearer ${API_TOKEN}`;
+
   try {
-    return await fetchWithTimeout(baseUrl, path, timeoutMs, fetchOptions);
+    return await fetchWithTimeout(baseUrl, path, timeoutMs, { ...fetchOptions, headers });
   } catch {
-    throw new Error(`Cannot reach the server at ${baseUrl}. Is it running and reachable?`);
+    throw new Error('Cannot reach the API server. Check that it is running and reachable.');
   }
 };

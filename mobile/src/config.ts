@@ -21,6 +21,8 @@ const devHost =
   extractHost(constants.expoGoConfig?.debuggerHost);
 
 const API_PORT = 3000;
+const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL;
+const isDevBuild = process.env.NODE_ENV === 'development';
 
 // Ordered list of hosts to try. The first one that answers a health check is
 // used for every request.
@@ -32,7 +34,7 @@ const buildCandidates = (): string[] => {
     if (!candidates.includes(normalized)) candidates.push(normalized);
   };
 
-  add(process.env.EXPO_PUBLIC_API_URL);
+  add(configuredApiUrl);
   if (devHost) add(`http://${devHost}:${API_PORT}`);
   if (Platform.OS === 'android') add(`http://10.0.2.2:${API_PORT}`);
   add(`http://localhost:${API_PORT}`);
@@ -43,3 +45,5 @@ const buildCandidates = (): string[] => {
 
 export const API_CANDIDATES = buildCandidates();
 export const API_BASE_URL = API_CANDIDATES[0] ?? `http://localhost:${API_PORT}`;
+export const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN;
+export const shouldProbeApiHost = () => !configuredApiUrl && isDevBuild;

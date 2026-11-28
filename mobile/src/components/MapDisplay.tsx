@@ -83,6 +83,7 @@ type MapDisplayProps = {
   pins: Pin[];
   onPinsChanged?: () => Promise<void> | void;
   onInspectPin?: (pin: Pin) => void;
+  inspectionActive?: boolean;
 };
 
 type Bounds = {
@@ -138,6 +139,7 @@ export const MapDisplay = ({
   pins,
   onPinsChanged,
   onInspectPin,
+  inspectionActive = false,
 }: MapDisplayProps) => {
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
   const [arrivalStatus, setArrivalStatus] = useState<string>('');
@@ -682,7 +684,16 @@ export const MapDisplay = ({
         zoomEnabled
         scrollEnabled
       >
-        <Marker coordinate={location.coords} title="Your Position" pinColor="blue" />
+        <Marker
+          coordinate={location.coords}
+          title="Your Position"
+          anchor={{ x: 0.5, y: 0.5 }}
+          tracksViewChanges={false}
+        >
+          <View style={styles.userDotOuter}>
+            <View style={styles.userDotInner} />
+          </View>
+        </Marker>
 
         {destination && destination.entranceLat != null && destination.entranceLng != null ? (
           <Marker
@@ -726,37 +737,39 @@ export const MapDisplay = ({
         )}
       </MapView>
 
-      <View style={styles.mapTypeToggle}>
-        <Pressable
-          onPress={() => setMapType('satellite')}
-          style={[styles.toggleButton, mapType === 'satellite' && styles.toggleButtonActive]}
-        >
-          <Text style={[styles.toggleText, mapType === 'satellite' && styles.toggleTextActive]}>
-            Satellite
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setMapType('terrain')}
-          style={[styles.toggleButton, mapType === 'terrain' && styles.toggleButtonActive]}
-        >
-          <Text style={[styles.toggleText, mapType === 'terrain' && styles.toggleTextActive]}>
-            Terrain
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={toggleCompass}
-          accessibilityRole="button"
-          accessibilityLabel="Toggle compass mode"
-          accessibilityState={{ selected: compassEnabled }}
-          style={[styles.toggleButton, compassEnabled && styles.toggleButtonActive]}
-        >
-          <Text style={[styles.toggleText, compassEnabled && styles.toggleTextActive]}>
-            {compassEnabled && deviceHeading != null
-              ? `Compass ${Math.round(deviceHeading)}°`
-              : 'Compass'}
-          </Text>
-        </Pressable>
-      </View>
+      {!inspectionActive ? (
+        <View style={styles.mapTypeToggle}>
+          <Pressable
+            onPress={() => setMapType('satellite')}
+            style={[styles.toggleButton, mapType === 'satellite' && styles.toggleButtonActive]}
+          >
+            <Text style={[styles.toggleText, mapType === 'satellite' && styles.toggleTextActive]}>
+              Satellite
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setMapType('terrain')}
+            style={[styles.toggleButton, mapType === 'terrain' && styles.toggleButtonActive]}
+          >
+            <Text style={[styles.toggleText, mapType === 'terrain' && styles.toggleTextActive]}>
+              Terrain
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={toggleCompass}
+            accessibilityRole="button"
+            accessibilityLabel="Toggle compass mode"
+            accessibilityState={{ selected: compassEnabled }}
+            style={[styles.toggleButton, compassEnabled && styles.toggleButtonActive]}
+          >
+            <Text style={[styles.toggleText, compassEnabled && styles.toggleTextActive]}>
+              {compassEnabled && deviceHeading != null
+                ? `Compass ${Math.round(deviceHeading)}°`
+                : 'Compass'}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {headingError ? <Text style={styles.headingError}>{headingError}</Text> : null}
 
@@ -908,6 +921,24 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
   },
   parkingTagText: { color: '#fff', fontSize: 16, fontWeight: '800', lineHeight: 18 },
+  userDotOuter: {
+    width: 15,
+    height: 15,
+    borderRadius: 11,
+    backgroundColor: 'rgb(0, 95, 196)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#fff',
+  },
+  userDotInner: {
+    width: 15,
+    height: 15,
+    borderRadius: 6,
+    backgroundColor: '#007AFF',
+    borderWidth: 2,
+    borderColor: '#fff',
+  },
   arrivalText: { position: 'absolute', top: 64, zIndex: 100, backgroundColor: 'green', color: 'white', padding: 10, alignSelf: 'center', fontWeight: 'bold' },
   errorText: { margin: 20, fontSize: 16, color: '#b00020', textAlign: 'center' },
   errorBanner: { position: 'absolute', top: 64, left: 12, right: 12, zIndex: 100, backgroundColor: '#fdecea', color: '#b00020', padding: 10, borderRadius: 8 },

@@ -3,17 +3,50 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
 model Pin {
-  id        String   @id @default(uuid())
+  id        String      @id @default(uuid())
   name      String
   notes     String?
   address   String?
   latitude  Float
   longitude Float
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  steps     PinStep[]
+  photos    StepPhoto[]
+}
+
+model PinStep {
+  id        String   @id @default(uuid())
+  pinId     String
+  stepKey   String
+  title     String?
+  custom    Boolean  @default(false)
+  position  Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  pin       Pin      @relation(fields: [pinId], references: [id], onDelete: Cascade)
+
+  @@unique([pinId, stepKey])
+  @@index([pinId, position])
+}
+
+model StepPhoto {
+  id          String   @id @default(uuid())
+  pinId       String
+  stepKey     String
+  objectKey   String   @unique
+  url         String
+  contentType String
+  size        Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  pin         Pin      @relation(fields: [pinId], references: [id], onDelete: Cascade)
+
+  @@unique([pinId, stepKey])
+  @@index([pinId])
 }

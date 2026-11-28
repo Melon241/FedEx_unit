@@ -28,7 +28,7 @@ type CacheEntry = {
 };
 
 const CACHE_STORAGE_KEY = 'parking-cache-v1';
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 25;
 const MAX_RESULTS = 100;
 // Snap boxes and centers to a ~100 m grid so small pans reuse cached data.
@@ -196,7 +196,7 @@ const toParkingLots = (
 
 /**
  * Fetch parking lots for the visible box, filtered to `radiusMeters` around the
- * user. Results are cached for 24 hours (per ~100 m center cell + covering box)
+ * user. Results are cached for 6 hours (per ~100 m center cell + covering box)
  * so panning back to an area does not hit the Overpass API again.
  */
 export const listNearbyParking = async (
