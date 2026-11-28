@@ -11,12 +11,18 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import MapView, {
+import {
+  Camera,
+  Map,
   Marker,
-  type MapPressEvent,
-  type MapType,
-  type Region,
-} from 'react-native-maps';
+  UserLocation,
+  type CameraRef,
+  type LngLat,
+  type LngLatBounds,
+  type MapRef,
+  type PressEvent,
+  type StyleSpecification,
+} from '@maplibre/maplibre-react-native';
 import * as Location from 'expo-location';
 import { createPin, deletePin, listPins, updatePin, type Pin } from '../api/pins';
 import { listNearbyParking, type ParkingLot } from '../api/parking';
@@ -61,14 +67,23 @@ const PARKING_FETCH_DEBOUNCE_MS = 450;
 // Marker presses can also trigger the map's onPress on some platforms. Ignore
 // map presses for a short window, but do not leave a permanent flag behind.
 const MARKER_PRESS_GUARD_MS = 400;
-// Throttle compass-driven camera updates so the map rotates smoothly.
-const HEADING_UPDATE_INTERVAL_MS = 200;
-const HEADING_MIN_CHANGE_DEGREES = 2;
-const HEADING_ANIMATION_MS = 300;
+const DEFAULT_ZOOM = 14;
+const PIN_DROP_ZOOM = 18.5;
+const MAX_OSM_ZOOM = 19;
 
-const normalizeHeading = (value: number) => ((value % 360) + 360) % 360;
-const headingDelta = (a: number, b: number) =>
-  Math.abs(((a - b + 540) % 360) - 180);
+const OSM_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    osm: {
+      type: 'raster',
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      tileSize: 256,
+      maxzoom: MAX_OSM_ZOOM,
+      attribution: '© OpenStreetMap contributors',
+    },
+  },
+  layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+};
 
 const formatTimestamp = (value?: string) => {
   if (!value) return null;
@@ -86,6 +101,13 @@ type MapDisplayProps = {
   inspectionActive?: boolean;
 };
 
+type MapRegion = {
+  latitude: number;
+  longitude: number;
+  latitudeDelta: number;
+  longitudeDelta: number;
+};
+
 type Bounds = {
   south: number;
   west: number;
@@ -93,7 +115,14 @@ type Bounds = {
   east: number;
 };
 
-const regionBounds = (region: Region): Bounds => ({
+const boundsToRegion = (bounds: LngLatBounds): MapRegion => ({
+  latitude: (bounds[1] + bounds[3]) / 2,
+  longitude: (bounds[0] + bounds[2]) / 2,
+  latitudeDelta: bounds[3] - bounds[1],
+  longitudeDelta: bounds[2] - bounds[0],
+});
+
+const regionBounds = (region: MapRegion): Bounds => ({
   south: region.latitude - region.latitudeDelta / 2,
   west: region.longitude - region.longitudeDelta / 2,
   north: region.latitude + region.latitudeDelta / 2,
@@ -126,7 +155,7 @@ const intersectBounds = (a: Bounds, b: Bounds): Bounds | null => {
   return bounds.south < bounds.north && bounds.west < bounds.east ? bounds : null;
 };
 
-const sameRegion = (a: Region, b: Region) =>
+const sameRegion = (a: MapRegion, b: MapRegion) =>
   Math.abs(a.latitude - b.latitude) < 1e-6 &&
   Math.abs(a.longitude - b.longitude) < 1e-6 &&
   Math.abs(a.latitudeDelta - b.latitudeDelta) < 1e-6 &&
@@ -145,10 +174,8 @@ export const MapDisplay = ({
   const [arrivalStatus, setArrivalStatus] = useState<string>('');
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
-  const [mapType, setMapType] = useState<MapType>('satellite');
   const [compassEnabled, setCompassEnabled] = useState(false);
-  const [deviceHeading, setDeviceHeading] = useState<number | null>(null);
-  const [headingError, setHeadingError] = useState<string | null>(null);
+  const [trackingEnabled, setTrackingEnabled] = useState(true);
   const [isPinMode, setIsPinMode] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [geocoding, setGeocoding] = useState(false);
@@ -156,25 +183,22 @@ export const MapDisplay = ({
   const [error, setError] = useState<string | null>(null);
   const [parkingLots, setParkingLots] = useState<ParkingLot[]>([]);
   const lastMarkerPressAt = useRef(0);
-  const lastAppliedHeading = useRef<number | null>(null);
-  const lastHeadingUpdateAt = useRef(0);
   const lastParkingLookup = useRef<Coords | null>(null);
   const parkingRequestId = useRef(0);
   const parkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const locationRef = useRef<Location.LocationObject | null>(null);
-  const viewportRef = useRef<Region | null>(null);
-  const lastReportedViewport = useRef<Region | null>(null);
+  const viewportRef = useRef<MapRegion | null>(null);
+  const lastReportedViewport = useRef<MapRegion | null>(null);
   const mountedRef = useRef(true);
-  const mapRef = useRef<MapView>(null);
+  const mapRef = useRef<MapRef>(null);
+  const cameraRef = useRef<CameraRef>(null);
   const focusedSelectionKey = useRef<string | null>(null);
   const destinationId = destination?.id;
 
-  const initialRegion = {
-    latitude: location?.coords.latitude ?? 0,
-    longitude: location?.coords.longitude ?? 0,
-    latitudeDelta: 0.05, // Wider view on initial load
-    longitudeDelta: 0.05,
-  };
+  const initialCenter: LngLat = [
+    location?.coords.longitude ?? 0,
+    location?.coords.latitude ?? 0,
+  ];
 
   const normalizedQuery = query.trim().toLowerCase();
   const userCoords: Coords | null = location
@@ -270,7 +294,7 @@ export const MapDisplay = ({
     }, PARKING_FETCH_DEBOUNCE_MS);
   }, [fetchParkingForViewport]);
 
-  const handleRegionChangeComplete = (region: Region) => {
+  const handleRegionChangeComplete = (region: MapRegion) => {
     viewportRef.current = region;
     const previous = lastReportedViewport.current;
     lastReportedViewport.current = region;
@@ -308,30 +332,24 @@ export const MapDisplay = ({
   };
 
   const focusOnCoords = (coords: Coords) => {
-    mapRef.current?.animateToRegion(
-      {
-        ...coords,
-        latitudeDelta: 0.002,
-        longitudeDelta: 0.002,
-      },
-      700
-    );
+    setTrackingEnabled(false);
+    setIsPinMode(false);
+    cameraRef.current?.flyTo({
+      center: [coords.longitude, coords.latitude],
+      zoom: PIN_DROP_ZOOM,
+      duration: 700,
+    });
   };
 
   const recenterOnUser = () => {
-    const coordinates = locationRef.current?.coords ?? location?.coords;
-    if (!coordinates) return;
+    setTrackingEnabled(true);
+    setIsPinMode(false);
+  };
 
-    // Keep the current zoom level; only move the camera back to the user.
-    mapRef.current?.animateCamera(
-      {
-        center: {
-          latitude: coordinates.latitude,
-          longitude: coordinates.longitude,
-        },
-      },
-      { duration: 600 }
-    );
+  const dropPinAtCenter = async () => {
+    const center = await mapRef.current?.getCenter();
+    if (!center) return;
+    startDraft({ latitude: center[1], longitude: center[0] });
   };
 
   const selectionKey = destination?.id
@@ -346,7 +364,7 @@ export const MapDisplay = ({
       focusedSelectionKey.current = null;
       return;
     }
-    if (!mapRef.current) return;
+    if (!cameraRef.current) return;
     if (focusedSelectionKey.current === selectionKey) return;
 
     if (destination && destination.entranceLat != null && destination.entranceLng != null) {
@@ -443,72 +461,10 @@ export const MapDisplay = ({
     };
   }, []);
 
-  // Follow the device compass while the compass mode is enabled.
-  useEffect(() => {
-    if (!compassEnabled) return;
-
-    let cancelled = false;
-    let subscription: Location.LocationSubscription | undefined;
-
-    setHeadingError(null);
-
-    const applyHeading = (rawHeading: number) => {
-      if (!Number.isFinite(rawHeading) || rawHeading < 0) return;
-
-      const heading = normalizeHeading(rawHeading);
-      const now = Date.now();
-      const previous = lastAppliedHeading.current;
-      const changedEnough =
-        previous == null || headingDelta(heading, previous) >= HEADING_MIN_CHANGE_DEGREES;
-
-      if (!changedEnough || now - lastHeadingUpdateAt.current < HEADING_UPDATE_INTERVAL_MS) {
-        return;
-      }
-
-      lastAppliedHeading.current = heading;
-      lastHeadingUpdateAt.current = now;
-      setDeviceHeading(heading);
-      mapRef.current?.animateCamera({ heading }, { duration: HEADING_ANIMATION_MS });
-    };
-
-    (async () => {
-      try {
-        subscription = await Location.watchHeadingAsync(
-          ({ trueHeading, magHeading }) => {
-            applyHeading(trueHeading >= 0 ? trueHeading : magHeading);
-          },
-          (reason) => {
-            console.warn('Compass heading unavailable', reason);
-            if (!cancelled) setHeadingError('Compass is unavailable on this device.');
-          }
-        );
-
-        if (cancelled) subscription.remove();
-      } catch (err) {
-        console.warn('Compass unavailable', err);
-        if (!cancelled) setHeadingError('Compass is unavailable on this device.');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      subscription?.remove();
-    };
-  }, [compassEnabled]);
-
   const toggleCompass = () => {
-    if (compassEnabled) {
-      setCompassEnabled(false);
-      setDeviceHeading(null);
-      setHeadingError(null);
-      lastAppliedHeading.current = null;
-      lastHeadingUpdateAt.current = 0;
-      mapRef.current?.animateCamera({ heading: 0 }, { duration: HEADING_ANIMATION_MS });
-      return;
-    }
-
-    setHeadingError(null);
-    setCompassEnabled(true);
+    setCompassEnabled((prev) => !prev);
+    setTrackingEnabled(true);
+    setIsPinMode(false);
   };
 
   const geocode = async (coords: Coords) => {
@@ -545,14 +501,14 @@ export const MapDisplay = ({
     setGeocoding(false);
   };
 
-  const handleMapPress = (event: MapPressEvent) => {
+  const handleMapPress = (event: { nativeEvent: PressEvent }) => {
     if (Date.now() - lastMarkerPressAt.current < MARKER_PRESS_GUARD_MS) {
       lastMarkerPressAt.current = 0;
       return;
     }
     if (!isPinMode) return;
-    if (event.nativeEvent.action === 'marker-press') return;
-    startDraft(event.nativeEvent.coordinate);
+    const [longitude, latitude] = event.nativeEvent.lngLat;
+    startDraft({ latitude, longitude });
   };
 
   const pinAtCurrentLocation = () => {
@@ -673,42 +629,51 @@ export const MapDisplay = ({
       {arrivalStatus ? <Text style={styles.arrivalText}>{arrivalStatus}</Text> : null}
       {error && !draft ? <Text style={styles.errorBanner}>{error}</Text> : null}
 
-      <MapView
+      <Map
         ref={mapRef}
         style={styles.map}
-        mapType={mapType}
+        mapStyle={OSM_STYLE}
         onPress={handleMapPress}
-        onRegionChangeComplete={handleRegionChangeComplete}
-        onMapReady={scheduleParkingFetch}
-        initialRegion={initialRegion}
-        zoomEnabled
-        scrollEnabled
+        onRegionDidChange={(event) =>
+          handleRegionChangeComplete(boundsToRegion(event.nativeEvent.bounds))
+        }
+        onDidFinishLoadingMap={scheduleParkingFetch}
+        compass={false}
+        scaleBar
       >
-        <Marker
-          coordinate={location.coords}
-          title="Your Position"
-          anchor={{ x: 0.5, y: 0.5 }}
-          tracksViewChanges={false}
-        >
-          <View style={styles.userDotOuter}>
-            <View style={styles.userDotInner} />
-          </View>
-        </Marker>
+        <Camera
+          ref={cameraRef}
+          initialViewState={{ center: initialCenter, zoom: DEFAULT_ZOOM }}
+          minZoom={10}
+          maxZoom={MAX_OSM_ZOOM}
+          trackUserLocation={
+            trackingEnabled && !inspectionActive
+              ? compassEnabled
+                ? 'heading'
+                : 'default'
+              : undefined
+          }
+        />
+        <UserLocation animated accuracy heading={compassEnabled} />
 
         {destination && destination.entranceLat != null && destination.entranceLng != null ? (
           <Marker
-            coordinate={{ latitude: destination.entranceLat, longitude: destination.entranceLng }}
-            title={destination.name ?? 'Destination'}
-            pinColor="orange"
-          />
+            id="destination"
+            lngLat={[destination.entranceLng, destination.entranceLat]}
+            anchor="bottom"
+          >
+            <View style={[styles.mapPin, styles.destinationPin]}>
+              <Text style={styles.mapPinText}>D</Text>
+            </View>
+          </Marker>
         ) : null}
 
         {visibleParkingLots.map((lot) => (
           <Marker
             key={`parking:${lot.id}`}
-            coordinate={{ latitude: lot.latitude, longitude: lot.longitude }}
-            title={lot.name}
-            description={`Parking • ${formatDistance(lot.distanceMeters)} away`}
+            id={`parking:${lot.id}`}
+            lngLat={[lot.longitude, lot.latitude]}
+            anchor="center"
           >
             <View style={styles.parkingTag}>
               <Text style={styles.parkingTagText}>P</Text>
@@ -719,40 +684,49 @@ export const MapDisplay = ({
         {visiblePins.map((pin) => (
           <Marker
             key={pin.id}
-            coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
-            title={pin.name}
-            description={pin.address ?? `${pin.latitude.toFixed(5)}, ${pin.longitude.toFixed(5)}`}
-            pinColor="green"
+            id={`pin:${pin.id}`}
+            lngLat={[pin.longitude, pin.latitude]}
+            anchor="bottom"
             onPress={() => openSavedPin(pin)}
-          />
+          >
+            <View style={[styles.mapPin, styles.savedPin]}>
+              <Text style={styles.mapPinText}>P</Text>
+            </View>
+          </Marker>
         ))}
 
         {draft && !draft.id && (
           <Marker
-            coordinate={{ latitude: draft.latitude, longitude: draft.longitude }}
-            title={draft.name || 'New pin'}
-            description={draft.address || `${draft.latitude.toFixed(5)}, ${draft.longitude.toFixed(5)}`}
-            pinColor="red"
-          />
+            id="draft-pin"
+            lngLat={[draft.longitude, draft.latitude]}
+            anchor="bottom"
+          >
+            <View style={[styles.mapPin, styles.draftPin]}>
+              <Text style={styles.mapPinText}>P</Text>
+            </View>
+          </Marker>
         )}
-      </MapView>
+      </Map>
+
+      {isPinMode && !draft ? (
+        <View style={styles.crosshair} pointerEvents="none">
+          <View style={styles.crosshairRing} />
+          <View style={styles.crosshairLineHorizontal} />
+          <View style={styles.crosshairLineVertical} />
+        </View>
+      ) : null}
 
       {!inspectionActive ? (
-        <View style={styles.mapTypeToggle}>
+        <View style={styles.mapModeToggle}>
           <Pressable
-            onPress={() => setMapType('satellite')}
-            style={[styles.toggleButton, mapType === 'satellite' && styles.toggleButtonActive]}
+            onPress={recenterOnUser}
+            accessibilityRole="button"
+            accessibilityLabel="Follow my location"
+            accessibilityState={{ selected: trackingEnabled }}
+            style={[styles.toggleButton, trackingEnabled && styles.toggleButtonActive]}
           >
-            <Text style={[styles.toggleText, mapType === 'satellite' && styles.toggleTextActive]}>
-              Satellite
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setMapType('terrain')}
-            style={[styles.toggleButton, mapType === 'terrain' && styles.toggleButtonActive]}
-          >
-            <Text style={[styles.toggleText, mapType === 'terrain' && styles.toggleTextActive]}>
-              Terrain
+            <Text style={[styles.toggleText, trackingEnabled && styles.toggleTextActive]}>
+              Follow
             </Text>
           </Pressable>
           <Pressable
@@ -763,24 +737,27 @@ export const MapDisplay = ({
             style={[styles.toggleButton, compassEnabled && styles.toggleButtonActive]}
           >
             <Text style={[styles.toggleText, compassEnabled && styles.toggleTextActive]}>
-              {compassEnabled && deviceHeading != null
-                ? `Compass ${Math.round(deviceHeading)}°`
-                : 'Compass'}
+              Compass
             </Text>
           </Pressable>
         </View>
       ) : null}
 
-      {headingError ? <Text style={styles.headingError}>{headingError}</Text> : null}
-
       <View style={styles.bottomControls}>
         <Pressable
-          onPress={() => setIsPinMode((prev) => !prev)}
+          onPress={() => {
+            setIsPinMode((prev) => !prev);
+            setTrackingEnabled(false);
+            cameraRef.current?.zoomTo(PIN_DROP_ZOOM, { duration: 500 });
+          }}
           style={[styles.controlButton, isPinMode && styles.controlButtonActive]}
         >
           <Text style={[styles.controlText, isPinMode && styles.controlTextActive]}>
-            {isPinMode ? 'Tap map to pin' : 'Drop a pin'}
+            {isPinMode ? 'Tap map or use center' : 'Drop a pin'}
           </Text>
+        </Pressable>
+        <Pressable onPress={() => void dropPinAtCenter()} style={styles.controlButton}>
+          <Text style={styles.controlText}>Pin center</Text>
         </Pressable>
         <Pressable onPress={pinAtCurrentLocation} style={styles.controlButton}>
           <Text style={styles.controlText}>Pin my location</Text>
@@ -921,29 +898,32 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
   },
   parkingTagText: { color: '#fff', fontSize: 16, fontWeight: '800', lineHeight: 18 },
-  userDotOuter: {
-    width: 15,
-    height: 15,
-    borderRadius: 11,
-    backgroundColor: 'rgb(0, 95, 196)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#fff',
-  },
-  userDotInner: {
-    width: 15,
-    height: 15,
-    borderRadius: 6,
-    backgroundColor: '#007AFF',
+  mapPin: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     borderWidth: 2,
     borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowOffset: { width: 0, height: 1 },
+    shadowRadius: 2,
   },
+  destinationPin: { backgroundColor: '#ef6c00' },
+  savedPin: { backgroundColor: '#2e7d32' },
+  draftPin: { backgroundColor: '#c62828' },
+  mapPinText: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  crosshair: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', zIndex: 90 },
+  crosshairRing: { width: 34, height: 34, borderRadius: 17, borderWidth: 3, borderColor: '#c62828', backgroundColor: 'rgba(255,255,255,0.35)' },
+  crosshairLineHorizontal: { position: 'absolute', width: 54, height: 2, backgroundColor: '#c62828' },
+  crosshairLineVertical: { position: 'absolute', width: 2, height: 54, backgroundColor: '#c62828' },
   arrivalText: { position: 'absolute', top: 64, zIndex: 100, backgroundColor: 'green', color: 'white', padding: 10, alignSelf: 'center', fontWeight: 'bold' },
   errorText: { margin: 20, fontSize: 16, color: '#b00020', textAlign: 'center' },
   errorBanner: { position: 'absolute', top: 64, left: 12, right: 12, zIndex: 100, backgroundColor: '#fdecea', color: '#b00020', padding: 10, borderRadius: 8 },
-  headingError: { position: 'absolute', top: 52, right: 12, zIndex: 100, backgroundColor: '#fdecea', color: '#b00020', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, maxWidth: '70%' },
-  mapTypeToggle: { position: 'absolute', top: 12, right: 12, flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 8, padding: 3, zIndex: 100, elevation: 4 },
+  mapModeToggle: { position: 'absolute', top: 12, right: 12, flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 8, padding: 3, zIndex: 100, elevation: 4 },
   toggleButton: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6 },
   toggleButtonActive: { backgroundColor: '#155724' },
   toggleText: { fontSize: 13, fontWeight: '600', color: '#155724' },

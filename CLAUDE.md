@@ -18,7 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### Hosting
 - `render.yaml` defines the Render web service: compiled `dist/index.js`, `prisma migrate deploy` on start, and `/api/health` for health checks.
 - Set `API_ACCESS_TOKEN` on Render and `EXPO_PUBLIC_API_TOKEN` in EAS to require a shared bearer token on all `/api` routes except `/api/health`.
-- Replace the `EXPO_PUBLIC_API_URL` placeholders in `mobile/eas.json` with the Render service origin before building. The WordPress blog is hosted separately and has no repository config.
+- Replace the `EXPO_PUBLIC_API_URL` placeholders in `mobile/eas.json` with the Render service origin before building. The mobile app uses `@maplibre/maplibre-react-native` with OSM raster tiles and requires a custom dev client/EAS build rather than Expo Go. The WordPress blog is hosted separately and has no repository config.
 
 ### Frontend
 - Frontend relies on Expo. To start the development server:

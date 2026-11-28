@@ -74,7 +74,7 @@ Key files you will likely edit:
 | --- | --- |
 | `mobile/App.tsx` | Main screen, search and pin lists |
 | `mobile/src/config.ts` | API host detection / `EXPO_PUBLIC_API_URL` handling |
-| `mobile/src/components/MapDisplay.tsx` | Map rendering (`react-native-maps`) |
+| `mobile/src/components/MapDisplay.tsx` | Map rendering (`@maplibre/maplibre-react-native` with OSM tiles) |
 | `mobile/src/api/client.ts` | Fetch wrapper with host fallback |
 | `mobile/src/api/pins.ts` | Pin CRUD calls |
 | `mobile/src/hooks/useLocation.ts` | GPS permissions + location |
@@ -160,7 +160,7 @@ Production builds never probe hosts; set `EXPO_PUBLIC_API_URL` to the HTTPS orig
    proot-distro login ubuntu
    # then install Node LTS + git inside Ubuntu and repeat §6
    ```
-2. **`react-native-maps`**: works in Expo Go on Android for development. A **standalone build** requires a Google Maps API key injected at build time through your own dynamic Expo config or EAS secret. Do not commit a key to `app.json`.
+2. **`@maplibre/maplibre-react-native`**: renders OSM raster tiles without a Google Maps key. It needs a custom dev client/EAS build; Expo Go cannot load this native module.
 3. **RAM**: running Metro + Express + Expo Go simultaneously needs ~2 GB free. Close other apps; if Metro crashes, use `npx expo start --no-dev --minify` or run the server on a PC.
 4. **Battery saver / Doze** can kill Termux sessions. Disable battery optimization for Termux and keep it in the foreground while developing.
 5. **Port 3000 conflicts**: if something else uses it, change `PORT` in `server/.env` and `API_PORT` in `mobile/src/config.ts`.

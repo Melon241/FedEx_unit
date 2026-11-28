@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import dotenv from 'dotenv';
 import rateLimit, { type Options } from 'express-rate-limit';
 import { detectArea, importDataset, deleteMockData, searchDestinations } from './controllers/navigationController';
+import { geocodeLocation } from './controllers/geocodeController';
 import { createPin, deletePin, getPin, listPins, updatePin } from './controllers/pinController';
 import { searchParking } from './controllers/parkingController';
 import {
@@ -174,20 +175,32 @@ const start = async () => {
     })
   );
   app.use(
-    '/api/pins/:id/photos',
+    '/api/admin',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 20,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('admin'),
+    })
+  );
+  app.use(
+    '/api/geocode',
     rateLimit({
       windowMs: 15 * 60 * 1000,
       limit: 60,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       handler: rateLimitHandler,
-      store: await createRateLimitStore('photos'),
+      store: await createRateLimitStore('geocode'),
     })
   );
   app.use(express.json({ limit: '64kb' }));
 
   app.post('/api/detect-area', detectArea);
   app.get('/api/search', searchDestinations);
+  app.get('/api/geocode', asyncHandler(geocodeLocation));
   app.get('/api/parking', asyncHandler(searchParking));
 
   app.get('/api/pins', asyncHandler(listPins));

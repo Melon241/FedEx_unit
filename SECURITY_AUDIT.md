@@ -74,9 +74,9 @@ Remediation: use `expo-secure-store` for sensitive values, avoid persisting prec
 `mobile/src/api/client.ts:74` embeds the resolved `baseUrl` in thrown errors, which are surfaced via `console.warn` in `App.tsx` and `MapDisplay.tsx`, revealing internal network addresses in logs.
 Remediation: log a generic message plus a correlation id; keep host details behind debug builds.
 
-### SEC-013 — API key slot in app bundle (Low)
-`mobile/app.json:29-33` contains `"apiKey": "YOUR_ANDROID_GOOGLE_MAPS_API_KEY"`; `mobile/eas.json:12-14` uses `EXPO_PUBLIC_API_URL`. Any real `EXPO_PUBLIC_*` or hardcoded key is embedded in the shipped bundle and extractable.
-Remediation: keep secrets server-side, restrict Google Maps keys by package name/sha1 and API, and inject only public-safe config at build time.
+### SEC-013 — Public config in app bundle (Low)
+`mobile/eas.json:12-20` uses `EXPO_PUBLIC_API_URL` and optional `EXPO_PUBLIC_API_TOKEN`. Any real `EXPO_PUBLIC_*` value is embedded in the shipped bundle and extractable.
+Remediation: keep true secrets server-side, treat the shared app token as an app key rather than a secret, and inject only public-safe config at build time.
 
 ### SEC-014 — LAN-wide plaintext exposure (Info)
 `server/src/index.ts:38-39` binds to `0.0.0.0` over HTTP, and `ACODE_SETUP.md:103` documents that this makes the unauthenticated server reachable from every device on the LAN.
