@@ -42,6 +42,7 @@ export const createLocationRequest = async (req: Request, res: Response) => {
   }
 
   const requestedBy = req.auth?.role === 'driver' ? req.auth.name : req.auth?.role === 'admin' ? req.auth.email : 'unknown';
+  console.info(JSON.stringify({ event: 'location_request', type: type.value, requestedBy, role: req.auth?.role }));
   const request = await prisma.locationRequest.create({
     data: {
       type: type.value,

@@ -11,14 +11,16 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com",
+        "EXPO_PUBLIC_API_TOKEN": "304e9bf9faca4b537a9f8e21a42df7ef04b4566385fbb85f1bd45607c21dee59"
       }
     },
     "production": {
       "autoIncrement": true,
       "channel": "production",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com",
+        "EXPO_PUBLIC_API_TOKEN": "304e9bf9faca4b537a9f8e21a42df7ef04b4566385fbb85f1bd45607c21dee59"
       }
     }
   },

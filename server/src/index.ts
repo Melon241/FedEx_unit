@@ -176,14 +176,25 @@ const start = async () => {
     })
   );
   app.use(
-    '/api/admin',
+    '/api/auth',
     rateLimit({
       windowMs: 15 * 60 * 1000,
-      limit: 20,
+      limit: 60,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       handler: rateLimitHandler,
-      store: await createRateLimitStore('admin'),
+      store: await createRateLimitStore('auth'),
+    })
+  );
+  app.use(
+    '/api/requests',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 60,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('requests'),
     })
   );
   app.use(

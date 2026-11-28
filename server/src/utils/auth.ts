@@ -41,6 +41,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     return next();
   }
 
+  console.warn(JSON.stringify({ event: 'auth_failed', method: req.method, path: req.path }));
   return res.status(401).json({ error: 'Unauthorized' });
 };
 
