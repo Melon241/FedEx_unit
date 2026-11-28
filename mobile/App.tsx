@@ -14,6 +14,8 @@ type Building = {
   entranceLng?: number;
 };
 
+type Area = { id: string; name: string };
+
 const toBuilding = (result: GeocodeResult): Building => ({
   id: `place:${result.id}`,
   name: result.name,
@@ -29,6 +31,8 @@ export default function App() {
   const [destinations, setDestinations] = useState<Building[]>([]);
   const [geocodeResults, setGeocodeResults] = useState<Building[]>([]);
   const [pins, setPins] = useState<Pin[]>([]);
+  const [areas, setAreas] = useState<Area[]>([]);
+  const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
   const [selectedDestination, setSelectedDestination] = useState<Building | null>(null);
   const [selectedPin, setSelectedPin] = useState<Pin | null>(null);
   const [inspectedPin, setInspectedPin] = useState<Pin | null>(null);
@@ -38,11 +42,33 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const loadAreas = async () => {
+      try {
+        const res = await apiFetch('/api/areas');
+        const data = (await res.json()) as { areas?: Area[] };
+        if (cancelled) return;
+        const next = Array.isArray(data.areas) ? data.areas : [];
+        setAreas(next);
+        setSelectedAreaId((prev) => prev ?? next[0]?.id ?? null);
+      } catch (err) {
+        console.warn('Could not load areas', err);
+      }
+    };
+    loadAreas();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
 
     const loadData = async () => {
+      setLoadingDestinations(true);
+      const areaParam = selectedAreaId ? `&areaId=${encodeURIComponent(selectedAreaId)}` : '';
       // Load independently so a failing endpoint does not hide the other one.
       const [destResult, pinResult] = await Promise.allSettled([
-        apiFetch('/api/search?query=&areaId=area-1').then((res) => res.json()),
+        apiFetch(`/api/search?query=${areaParam}`).then((res) => res.json()),
         listPins(),
       ]);
 
@@ -74,17 +100,9 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [selectedAreaId]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-
-  const refreshPins = async () => {
-    try {
-      setPins(await listPins());
-    } catch (err) {
-      console.warn('Could not refresh pins', err);
-    }
-  };
 
   useEffect(() => {
     let cancelled = false;
@@ -118,6 +136,15 @@ export default function App() {
     };
   }, [normalizedQuery]);
 
+  const refreshPins = async () => {
+    try {
+      const data = await listPins();
+      setPins(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.warn('Could not refresh pins', err);
+    }
+  };
+
   const searchResults = useMemo(
     () =>
       normalizedQuery
@@ -144,9 +171,31 @@ export default function App() {
   return (
     <View style={styles.container}>
       <View style={styles.searchContainer}>
+        <View style={styles.areaRow}>
+          {areas.map((area) => {
+            const active = area.id === selectedAreaId;
+            return (
+              <TouchableOpacity
+                key={area.id}
+                style={[styles.areaChip, active && styles.areaChipActive]}
+                onPress={() => {
+                  setSelectedAreaId(area.id);
+                  setSelectedDestination(null);
+                  setSelectedPin(null);
+                  setSearchQuery('');
+                  const building = destinations.find((d) => d.id === `zip-${area.id}`);
+                  if (building) setSelectedDestination(building);
+                }}
+              >
+                <Text style={[styles.areaChipText, active && styles.areaChipTextActive]}>{area.name}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
         <TextInput
           style={styles.input}
           placeholder="Search destination, address, or ZIP..."
+          placeholderTextColor="#9aa0a6"
           value={searchQuery}
           onChangeText={setSearchQuery}
           autoCorrect={false}
@@ -245,8 +294,13 @@ export default function App() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
-  searchContainer: { flexDirection: 'row', padding: 10, paddingTop: 50, backgroundColor: '#eee', zIndex: 10 },
-  input: { flex: 1, borderWidth: 1, borderColor: '#ccc', borderRadius: 4, paddingHorizontal: 8, backgroundColor: '#fff' },
+  searchContainer: { padding: 10, paddingTop: 50, backgroundColor: '#eee', zIndex: 10 },
+  areaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  areaChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ccc' },
+  areaChipActive: { backgroundColor: '#155724', borderColor: '#155724' },
+  areaChipText: { fontSize: 12, fontWeight: '600', color: '#155724' },
+  areaChipTextActive: { color: '#fff' },
+  input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 8, backgroundColor: '#fff', color: '#111' },
   resultsContainer: { position: 'absolute', top: 70, left: 10, right: 10, backgroundColor: '#fff', elevation: 5, zIndex: 20, maxHeight: 220, borderWidth: 1, borderColor: '#ccc' },
   resultItem: { padding: 12, borderBottomWidth: 1, borderBottomColor: '#eee' },
   resultText: { fontSize: 16 },

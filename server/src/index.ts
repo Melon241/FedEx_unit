@@ -4,7 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
 import rateLimit, { type Options } from 'express-rate-limit';
-import { detectArea, importDataset, deleteMockData, searchDestinations } from './controllers/navigationController';
+import { detectArea, importDataset, deleteMockData, searchDestinations, listAreas } from './controllers/navigationController';
 import { geocodeLocation } from './controllers/geocodeController';
 import { createPin, deletePin, getPin, listPins, updatePin } from './controllers/pinController';
 import { searchParking } from './controllers/parkingController';
@@ -199,6 +199,7 @@ const start = async () => {
   app.use(express.json({ limit: '64kb' }));
 
   app.post('/api/detect-area', detectArea);
+  app.get('/api/areas', listAreas);
   app.get('/api/search', searchDestinations);
   app.get('/api/geocode', asyncHandler(geocodeLocation));
   app.get('/api/parking', asyncHandler(searchParking));

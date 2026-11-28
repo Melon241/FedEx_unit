@@ -64,17 +64,26 @@ const parseArea = (value: unknown): Area | null => {
   return { id: id.value, name: name.value, buildings };
 };
 
-// Simulated database import / persistence layer (Mock Data)
-let mockAreas: Area[] = [
-  {
-    id: 'area-1',
-    name: 'Tech Campus Area A',
-    buildings: [
-      { id: 'bldg-1', name: 'Building A', entranceLat: 37.774900, entranceLng: -122.419400 },
-      { id: 'bldg-2', name: 'Building B', entranceLat: 37.775050, entranceLng: -122.418050 },
-    ]
-  }
+const ZIP_AREAS: Array<{ zip: string; lat: number; lng: number }> = [
+  { zip: '91364', lat: 34.1548, lng: -118.5948 },
+  { zip: '91365', lat: 34.173, lng: -118.606 },
+  { zip: '91367', lat: 34.178, lng: -118.623 },
+  { zip: '91371', lat: 34.181, lng: -118.571 },
 ];
+
+// Simulated database import / persistence layer (Mock Data)
+let mockAreas: Area[] = ZIP_AREAS.map(({ zip, lat, lng }) => ({
+  id: zip,
+  name: `ZIP ${zip}`,
+  buildings: [
+    {
+      id: `zip-${zip}`,
+      name: `ZIP ${zip}`,
+      entranceLat: lat,
+      entranceLng: lng,
+    },
+  ],
+}));
 
 export const importDataset = (req: Request, res: Response) => {
   const areaData = parseArea(req.body?.areaData);
@@ -143,4 +152,8 @@ export const searchDestinations = (req: Request, res: Response) => {
     );
 
   res.status(200).json({ results });
+};
+
+export const listAreas = (_req: Request, res: Response) => {
+  res.status(200).json({ areas: mockAreas.map(({ id, name }) => ({ id, name })) });
 };

@@ -57,7 +57,7 @@ const formatAddress = (place?: Location.LocationGeocodedAddress) => {
 const ARRIVAL_RADIUS_METERS = 20;
 const ARRIVAL_EXIT_RADIUS_METERS = 40;
 // Pins further than this from the user are only shown when searched for.
-const PIN_VISIBILITY_RADIUS_METERS = 1000;
+const PIN_VISIBILITY_RADIUS_METERS = 500;
 // Only parking lots within this distance of the user are marked.
 const PARKING_RADIUS_METERS = 1000;
 // Refetch parking when the user has moved this far.
@@ -69,7 +69,7 @@ const PARKING_FETCH_DEBOUNCE_MS = 450;
 const MARKER_PRESS_GUARD_MS = 400;
 const DEFAULT_ZOOM = 14;
 const PIN_DROP_ZOOM = 18.5;
-const MAX_OSM_ZOOM = 19;
+const MAX_OSM_ZOOM = 25;
 
 const OSM_STYLE: StyleSpecification = {
   version: 8,
@@ -346,11 +346,6 @@ export const MapDisplay = ({
     setIsPinMode(false);
   };
 
-  const dropPinAtCenter = async () => {
-    const center = await mapRef.current?.getCenter();
-    if (!center) return;
-    startDraft({ latitude: center[1], longitude: center[0] });
-  };
 
   const selectionKey = destination?.id
     ? `destination:${destination.id}`
@@ -710,9 +705,11 @@ export const MapDisplay = ({
 
       {isPinMode && !draft ? (
         <View style={styles.crosshair} pointerEvents="none">
-          <View style={styles.crosshairRing} />
-          <View style={styles.crosshairLineHorizontal} />
-          <View style={styles.crosshairLineVertical} />
+          <View style={styles.crosshairPinWrap}>
+            <View style={[styles.mapPin, styles.savedPin]}>
+              <Text style={styles.mapPinText}>P</Text>
+            </View>
+          </View>
         </View>
       ) : null}
 
@@ -753,11 +750,8 @@ export const MapDisplay = ({
           style={[styles.controlButton, isPinMode && styles.controlButtonActive]}
         >
           <Text style={[styles.controlText, isPinMode && styles.controlTextActive]}>
-            {isPinMode ? 'Tap map or use center' : 'Drop a pin'}
+            {isPinMode ? 'Tap map' : 'Drop a pin'}
           </Text>
-        </Pressable>
-        <Pressable onPress={() => void dropPinAtCenter()} style={styles.controlButton}>
-          <Text style={styles.controlText}>Pin center</Text>
         </Pressable>
         <Pressable onPress={pinAtCurrentLocation} style={styles.controlButton}>
           <Text style={styles.controlText}>Pin my location</Text>
@@ -794,6 +788,7 @@ export const MapDisplay = ({
               <TextInput
                 style={styles.input}
                 placeholder="e.g. Front entrance"
+                placeholderTextColor="#9aa0a6"
                 value={draft?.name ?? ''}
                 onChangeText={(text) =>
                   setDraft((prev) => (prev ? { ...prev, name: text } : prev))
@@ -804,6 +799,7 @@ export const MapDisplay = ({
               <TextInput
                 style={styles.input}
                 placeholder={geocoding ? 'Looking up address…' : 'Address'}
+                placeholderTextColor="#9aa0a6"
                 value={draft?.address ?? ''}
                 onChangeText={(text) =>
                   setDraft((prev) => (prev ? { ...prev, address: text } : prev))
@@ -814,6 +810,7 @@ export const MapDisplay = ({
               <TextInput
                 style={[styles.input, styles.notesInput]}
                 placeholder="Add extra details about this pin"
+                placeholderTextColor="#9aa0a6"
                 value={draft?.notes ?? ''}
                 multiline
                 onChangeText={(text) =>
@@ -917,9 +914,7 @@ const styles = StyleSheet.create({
   draftPin: { backgroundColor: '#c62828' },
   mapPinText: { color: '#fff', fontSize: 13, fontWeight: '800' },
   crosshair: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', zIndex: 90 },
-  crosshairRing: { width: 34, height: 34, borderRadius: 17, borderWidth: 3, borderColor: '#c62828', backgroundColor: 'rgba(255,255,255,0.35)' },
-  crosshairLineHorizontal: { position: 'absolute', width: 54, height: 2, backgroundColor: '#c62828' },
-  crosshairLineVertical: { position: 'absolute', width: 2, height: 54, backgroundColor: '#c62828' },
+  crosshairPinWrap: { transform: [{ translateY: -13 }] },
   arrivalText: { position: 'absolute', top: 64, zIndex: 100, backgroundColor: 'green', color: 'white', padding: 10, alignSelf: 'center', fontWeight: 'bold' },
   errorText: { margin: 20, fontSize: 16, color: '#b00020', textAlign: 'center' },
   errorBanner: { position: 'absolute', top: 64, left: 12, right: 12, zIndex: 100, backgroundColor: '#fdecea', color: '#b00020', padding: 10, borderRadius: 8 },
@@ -953,7 +948,7 @@ const styles = StyleSheet.create({
   sheetSubtitle: { fontSize: 12, color: '#777' },
   formError: { backgroundColor: '#fdecea', color: '#b00020', padding: 8, borderRadius: 6, marginBottom: 8 },
   label: { fontSize: 12, fontWeight: '700', color: '#888', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 12, marginBottom: 4 },
-  input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 10, fontSize: 15, backgroundColor: '#fff' },
+  input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 10, fontSize: 15, backgroundColor: '#fff', color: '#111' },
   notesInput: { minHeight: 72, textAlignVertical: 'top' },
   infoBox: { marginTop: 14, backgroundColor: '#f5f7f5', borderRadius: 8, padding: 12 },
   infoLine: { fontSize: 13, color: '#444', marginBottom: 4 },
