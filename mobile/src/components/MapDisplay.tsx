@@ -666,7 +666,7 @@ export const MapDisplay = ({
         <Camera
           ref={cameraRef}
           initialViewState={{ center: initialCenter, zoom: DEFAULT_ZOOM }}
-          minZoom={9}
+          minZoom={2}
           maxZoom={MAX_OSM_ZOOM}
           trackUserLocation={
             trackingEnabled && !inspectionActive
