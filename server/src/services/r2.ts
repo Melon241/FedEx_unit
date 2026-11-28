@@ -36,6 +36,9 @@ const readConfig = (): R2Config | null => {
 
 export const isR2Configured = (): boolean => readConfig() !== null;
 
+export const isR2PhotoServingConfigured = (): boolean =>
+  isR2Configured() && Boolean(process.env.R2_PUBLIC_BASE_URL?.trim());
+
 const getClient = (): S3Client => {
   const config = readConfig();
   if (!config) throw new Error('Cloudflare R2 is not configured');

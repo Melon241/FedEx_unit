@@ -15,9 +15,17 @@ import {
   getPinSteps,
   savePinSteps,
 } from './controllers/stepController';
+import { adminLogin, driverContinue, listDrivers, me } from './controllers/authController';
+import {
+  approveLocationRequest,
+  createLocationRequest,
+  listLocationRequests,
+  rejectLocationRequest,
+} from './controllers/requestController';
 import { prisma } from './database/prisma';
 import { closeR2 } from './services/r2';
 import { asyncHandler } from './utils/asyncHandler';
+import { requireAuth, requireRole } from './utils/auth';
 import { closeRateLimitStore, createRateLimitStore } from './utils/rateLimitStore';
 
 dotenv.config();
@@ -113,25 +121,18 @@ const start = async () => {
   });
 
   app.use('/api', (req, res, next) => {
-    if (!apiToken) {
+    if (req.path === '/health' || req.path === '/auth/admin/login' || req.path === '/auth/driver') {
       next();
       return;
     }
-
-    const match = /^Bearer\s+(.+)$/i.exec(req.get('authorization') ?? '');
-    if (match && tokenMatches(match[1].trim())) {
-      next();
-      return;
+    if (apiToken) {
+      const shared = req.get('x-api-token') ?? '';
+      if (!shared || !tokenMatches(shared.trim())) {
+        console.warn(JSON.stringify({ event: 'unauthorized_request', method: req.method, path: req.path }));
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
     }
-
-    console.warn(
-      JSON.stringify({
-        event: 'unauthorized_request',
-        method: req.method,
-        path: req.path,
-      })
-    );
-    res.status(401).json({ error: 'Unauthorized' });
+    return requireAuth(req, res, next);
   });
 
   app.use('/api', (_req, res, next) => {
@@ -198,6 +199,10 @@ const start = async () => {
   );
   app.use(express.json({ limit: '64kb' }));
 
+  app.post('/api/auth/admin/login', asyncHandler(adminLogin));
+  app.post('/api/auth/driver', asyncHandler(driverContinue));
+  app.get('/api/auth/me', requireAuth, asyncHandler(me));
+
   app.post('/api/detect-area', detectArea);
   app.get('/api/areas', listAreas);
   app.get('/api/search', searchDestinations);
@@ -205,19 +210,25 @@ const start = async () => {
   app.get('/api/parking', asyncHandler(searchParking));
 
   app.get('/api/pins', asyncHandler(listPins));
-  app.post('/api/pins', asyncHandler(createPin));
+  app.post('/api/pins', requireRole('admin'), asyncHandler(createPin));
   app.get('/api/pins/:id', asyncHandler(getPin));
-  app.put('/api/pins/:id', asyncHandler(updatePin));
-  app.delete('/api/pins/:id', asyncHandler(deletePin));
+  app.put('/api/pins/:id', requireRole('admin'), asyncHandler(updatePin));
+  app.delete('/api/pins/:id', requireRole('admin'), asyncHandler(deletePin));
 
   app.get('/api/pins/:id/steps', asyncHandler(getPinSteps));
-  app.put('/api/pins/:id/steps', asyncHandler(savePinSteps));
-  app.post('/api/pins/:id/photos/presign', asyncHandler(createPhotoUpload));
-  app.post('/api/pins/:id/photos', asyncHandler(confirmPhotoUpload));
-  app.delete('/api/pins/:id/photos/:stepKey', asyncHandler(deleteStepPhoto));
+  app.put('/api/pins/:id/steps', requireRole('admin', 'driver'), asyncHandler(savePinSteps));
+  app.post('/api/pins/:id/photos/presign', requireRole('admin', 'driver'), asyncHandler(createPhotoUpload));
+  app.post('/api/pins/:id/photos', requireRole('admin', 'driver'), asyncHandler(confirmPhotoUpload));
+  app.delete('/api/pins/:id/photos/:stepKey', requireRole('admin', 'driver'), asyncHandler(deleteStepPhoto));
 
-  app.post('/api/admin/import', importDataset);
-  app.delete('/api/admin/data', deleteMockData);
+  app.get('/api/requests', requireRole('admin'), asyncHandler(listLocationRequests));
+  app.post('/api/requests', requireRole('driver', 'admin'), asyncHandler(createLocationRequest));
+  app.post('/api/requests/:id/approve', requireRole('admin'), asyncHandler(approveLocationRequest));
+  app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
+
+  app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
+  app.post('/api/admin/import', requireRole('admin'), importDataset);
+  app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const candidate = err as { status?: unknown };

@@ -6,6 +6,7 @@ import {
   deleteObject,
   getPublicPhotoUrl,
   isR2Configured,
+  isR2PhotoServingConfigured,
   objectExists,
   UPLOAD_EXPIRES_IN,
 } from '../services/r2';
@@ -236,6 +237,9 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   }
   if (!isR2Configured()) {
     return res.status(503).json({ error: 'Photo storage is not configured' });
+  }
+  if (!isR2PhotoServingConfigured()) {
+    return res.status(503).json({ error: 'Photo storage public URL is not configured' });
   }
 
   const key = buildPhotoKey(pinId, stepKey, extension);

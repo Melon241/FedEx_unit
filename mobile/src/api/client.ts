@@ -18,6 +18,11 @@ const REQUEST_TIMEOUT_MS = 8000;
 
 let resolvedBaseUrl: string | null = null;
 let resolving: Promise<string> | null = null;
+let authToken: string | null = null;
+
+export const setApiAuthToken = (token: string | null) => {
+  authToken = token;
+};
 
 const fetchWithTimeout = async (
   baseUrl: string,
@@ -36,7 +41,7 @@ const fetchWithTimeout = async (
 
 const probe = async (baseUrl: string): Promise<boolean> => {
   try {
-    const res = await fetchWithTimeout(baseUrl, '/api/pins', PROBE_TIMEOUT_MS);
+    const res = await fetchWithTimeout(baseUrl, '/api/health', PROBE_TIMEOUT_MS);
     return res.ok;
   } catch {
     return false;
@@ -72,7 +77,9 @@ export const apiFetch = async (path: string, options?: RequestOptions): Promise<
   const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options ?? {};
   const baseUrl = await resolveBaseUrl();
   const headers = { ...(fetchOptions.headers ?? {}) };
-  if (API_TOKEN) headers.Authorization = `Bearer ${API_TOKEN}`;
+  if (API_TOKEN) headers['x-api-token'] = API_TOKEN;
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  else if (API_TOKEN) headers.Authorization = `Bearer ${API_TOKEN}`;
 
   try {
     return await fetchWithTimeout(baseUrl, path, timeoutMs, { ...fetchOptions, headers });

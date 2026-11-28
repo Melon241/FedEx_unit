@@ -10,6 +10,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from 'react-native';
 import {
   Camera,
@@ -25,6 +26,7 @@ import {
 } from '@maplibre/maplibre-react-native';
 import * as Location from 'expo-location';
 import { createPin, deletePin, listPins, updatePin, type Pin } from '../api/pins';
+import { createDeleteRequest } from '../api/requests';
 import { listNearbyParking, type ParkingLot } from '../api/parking';
 import { distanceMeters, formatDistance, type Coords } from '../utils/geo';
 
@@ -92,6 +94,7 @@ const formatTimestamp = (value?: string) => {
 };
 
 type MapDisplayProps = {
+  role: 'admin' | 'driver';
   destination?: Destination | null;
   selectedPin?: Pin | null;
   query?: string;
@@ -99,6 +102,7 @@ type MapDisplayProps = {
   onPinsChanged?: () => Promise<void> | void;
   onInspectPin?: (pin: Pin) => void;
   inspectionActive?: boolean;
+  onRequestAdd?: (input: { name: string; address?: string; notes?: string; latitude: number; longitude: number }) => Promise<void>;
 };
 
 type MapRegion = {
@@ -162,13 +166,15 @@ const sameRegion = (a: MapRegion, b: MapRegion) =>
   Math.abs(a.longitudeDelta - b.longitudeDelta) < 1e-6;
 
 export const MapDisplay = ({
-  destination,
-  selectedPin,
+  role,
+  destination = null,
+  selectedPin = null,
   query = '',
   pins,
   onPinsChanged,
   onInspectPin,
   inspectionActive = false,
+  onRequestAdd,
 }: MapDisplayProps) => {
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
   const [arrivalStatus, setArrivalStatus] = useState<string>('');
@@ -344,6 +350,10 @@ export const MapDisplay = ({
   const recenterOnUser = () => {
     setTrackingEnabled(true);
     setIsPinMode(false);
+  };
+
+  const toggleFollow = () => {
+    setTrackingEnabled((prev) => !prev);
   };
 
 
@@ -534,11 +544,22 @@ export const MapDisplay = ({
     try {
       const input = {
         name: draft.name.trim() || 'Untitled pin',
-        notes: draft.notes.trim(),
-        address: draft.address.trim(),
+        notes: draft.notes.trim() || undefined,
+        address: draft.address.trim() || undefined,
         latitude: draft.latitude,
         longitude: draft.longitude,
       };
+      if (role === 'driver') {
+        if (draft.id) {
+          setError('Drivers can request deletion from pin details.');
+        } else {
+          await onRequestAdd?.(input);
+          setDraft(null);
+          setIsPinMode(false);
+          Alert.alert('Request sent', 'Your add-location request was sent to admin.');
+        }
+        return;
+      }
       const saved = draft.id ? await updatePin(draft.id, input) : await createPin(input);
       setDraft({
         id: saved.id,
@@ -563,9 +584,15 @@ export const MapDisplay = ({
     setSaving(true);
     setError(null);
     try {
-      await deletePin(draft.id);
-      setDraft(null);
-      await refreshPins();
+      if (role === 'driver') {
+        await createDeleteRequest(draft.id);
+        setDraft(null);
+        Alert.alert('Request sent', 'Your delete-location request was sent to admin.');
+      } else {
+        await deletePin(draft.id);
+        setDraft(null);
+        await refreshPins();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete pin');
     } finally {
@@ -639,7 +666,7 @@ export const MapDisplay = ({
         <Camera
           ref={cameraRef}
           initialViewState={{ center: initialCenter, zoom: DEFAULT_ZOOM }}
-          minZoom={10}
+          minZoom={9}
           maxZoom={MAX_OSM_ZOOM}
           trackUserLocation={
             trackingEnabled && !inspectionActive
@@ -716,7 +743,7 @@ export const MapDisplay = ({
       {!inspectionActive ? (
         <View style={styles.mapModeToggle}>
           <Pressable
-            onPress={recenterOnUser}
+            onPress={toggleFollow}
             accessibilityRole="button"
             accessibilityLabel="Follow my location"
             accessibilityState={{ selected: trackingEnabled }}
@@ -835,22 +862,22 @@ export const MapDisplay = ({
               </View>
 
               {draft?.id ? (
-                <Pressable
-                  onPress={inspectDraft}
-                  disabled={saving}
-                  style={[styles.inspectButton, saving && styles.buttonDisabled]}
-                >
-                  <Text style={styles.inspectButtonText}>Inspect location</Text>
-                </Pressable>
+                  <Pressable
+                    onPress={removeDraft}
+                    disabled={saving}
+                    style={[styles.secondaryButton, styles.deleteButton]}
+                  >
+                    <Text style={styles.deleteText}>{role === 'driver' ? 'Request delete' : 'Delete'}</Text>
+                  </Pressable>
               ) : null}
 
               <Pressable
                 onPress={saveDraft}
-                disabled={saving || geocoding}
-                style={[styles.saveButton, (saving || geocoding) && styles.buttonDisabled]}
+                disabled={saving}
+                style={[styles.saveButton, saving && styles.buttonDisabled]}
               >
                 <Text style={styles.saveButtonText}>
-                  {saving ? 'Saving…' : draft?.id ? 'Save changes' : 'Save pin'}
+                  {saving ? 'Saving…' : role === 'driver' ? (draft?.id ? 'Request only in details' : 'Request add location') : draft?.id ? 'Save changes' : 'Save pin'}
                 </Text>
               </Pressable>
 

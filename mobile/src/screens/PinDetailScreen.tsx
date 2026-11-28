@@ -19,9 +19,11 @@ import { useLocation } from '../hooks/useLocation';
 import { usePinStepDetails } from '../hooks/usePinStepDetails';
 import { bearingDegrees, cardinalDirection, distanceMeters, formatDistance } from '../utils/geo';
 import type { Pin } from '../api/pins';
+import { createDeleteRequest } from '../api/requests';
 
 type PinDetailScreenProps = {
   pin: Pin;
+  role: 'admin' | 'driver';
   onClose: () => void;
 };
 
@@ -33,7 +35,7 @@ type Step = {
 
 const ARRIVAL_RADIUS_METERS = 20;
 
-export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
+export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) => {
   const { location, errorMsg } = useLocation();
   const {
     ready,
@@ -242,6 +244,17 @@ export const PinDetailScreen = ({ pin, onClose }: PinDetailScreenProps) => {
 
           <Text style={styles.label}>Notes</Text>
           <Text style={styles.value}>{pin.notes?.trim() || 'No notes saved'}</Text>
+          {role === 'driver' ? (
+            <Pressable
+              onPress={async () => {
+                try { await createDeleteRequest(pin.id); setPhotoError('Delete request sent to admin.'); }
+                catch (e) { setPhotoError(e instanceof Error ? e.message : 'Could not send request'); }
+              }}
+              style={styles.requestDeleteBtn}
+            >
+              <Text style={styles.requestDeleteText}>Request delete location</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <View style={[styles.card, styles.summaryCard]}>
@@ -605,6 +618,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   disclaimer: { fontSize: 12, color: '#777', textAlign: 'center', paddingHorizontal: 8 },
+  requestDeleteBtn: { marginTop: 12, backgroundColor: '#fdecea', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  requestDeleteText: { color: '#b00020', fontWeight: '700' },
   viewerContainer: { flex: 1, backgroundColor: '#000' },
   viewerHeader: {
     paddingTop: 52,

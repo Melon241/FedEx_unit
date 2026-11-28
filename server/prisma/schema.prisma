@@ -7,6 +7,22 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Admin {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model DriverSession {
+  id        String   @id @default(uuid())
+  name      String
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model Pin {
   id        String      @id @default(uuid())
   name      String
@@ -18,6 +34,21 @@ model Pin {
   updatedAt DateTime    @updatedAt
   steps     PinStep[]
   photos    StepPhoto[]
+}
+
+model LocationRequest {
+  id          String   @id @default(uuid())
+  type        String
+  status      String   @default("pending")
+  pinId       String?
+  name        String?
+  address     String?
+  notes       String?
+  latitude    Float?
+  longitude   Float?
+  requestedBy String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 model PinStep {
