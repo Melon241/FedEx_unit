@@ -10,13 +10,13 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://YOUR_RENDER_SERVICE.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://YOUR_RENDER_SERVICE.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://fedex-unit.onrender.com"
       }
     }
   },
