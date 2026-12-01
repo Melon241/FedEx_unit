@@ -287,9 +287,7 @@ export default function App() {
       <div className="search-container">
         <div className="top-bar">
           <div className="role-text">
-            {session.user.role === 'admin'
-              ? `Admin: ${session.user.email}`
-              : `Driver: ${session.user.name}`}
+            {session.user.role === 'driver' ? `Driver: ${session.user.name}` : ''}
           </div>
           <div className="top-actions">
             {session.user.role === 'admin' ? (

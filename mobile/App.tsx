@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, TextInput, FlatList, TouchableOpacity } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, TextInput, FlatList, TouchableOpacity } from 'react-native';
 import { MapDisplay } from './src/components/MapDisplay';
 import { PinDetailScreen } from './src/screens/PinDetailScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
@@ -54,6 +54,11 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingDestinations, setLoadingDestinations] = useState(true);
   const [loadingPlaces, setLoadingPlaces] = useState(false);
+  const [showAddressLookup, setShowAddressLookup] = useState(false);
+  const [adminAddressQuery, setAdminAddressQuery] = useState('');
+  const [adminLookupBusy, setAdminLookupBusy] = useState(false);
+  const [adminLookupError, setAdminLookupError] = useState<string | null>(null);
+  const [adminLookupResults, setAdminLookupResults] = useState<Building[]>([]);
   const pendingAreaFocus = useRef<string | null>(null);
 
   useEffect(() => {
@@ -162,6 +167,32 @@ export default function App() {
     }
   };
 
+  const handleAdminAddressQuery = async () => {
+    const trimmed = adminAddressQuery.trim();
+    if (trimmed.length < 2) {
+      setAdminLookupError('Enter at least 2 characters for the address.');
+      return;
+    }
+    setAdminLookupBusy(true);
+    setAdminLookupError(null);
+    try {
+      const results = await geocodeQuery(trimmed);
+      const buildings = results.map(toBuilding);
+      setAdminLookupResults(buildings);
+      if (buildings.length === 0) {
+        setAdminLookupError('No matching address found on the map.');
+      } else {
+        setSelectedDestination(buildings[0]);
+        setSelectedPin(null);
+      }
+    } catch (err) {
+      setAdminLookupResults([]);
+      setAdminLookupError(err instanceof Error ? err.message : 'Address lookup failed.');
+    } finally {
+      setAdminLookupBusy(false);
+    }
+  };
+
   const searchResults = useMemo(
     () =>
       normalizedQuery
@@ -214,14 +245,87 @@ export default function App() {
     <View style={styles.container}>
       <View style={styles.searchContainer}>
         <View style={styles.topBar}>
-          <Text style={styles.roleText}>{session.user.role === 'admin' ? `Admin: ${session.user.email}` : `Driver: ${session.user.name}`}</Text>
+          <Text style={styles.roleText}>
+            {session.user.role === 'driver' ? `Driver: ${session.user.name}` : ''}
+          </Text>
           <View style={styles.topActions}>
             {session.user.role === 'admin' ? (
-              <Pressable style={styles.smallBtn} onPress={() => setShowAdmin(true)}><Text style={styles.smallBtnText}>Manage</Text></Pressable>
+              <>
+                <Pressable
+                  style={[styles.smallBtn, showAddressLookup && styles.smallBtnActive]}
+                  onPress={() => {
+                    setShowAddressLookup((prev) => !prev);
+                    setAdminLookupError(null);
+                  }}
+                >
+                  <Text style={[styles.smallBtnText, showAddressLookup && styles.smallBtnTextActive]}>
+                    Find Address
+                  </Text>
+                </Pressable>
+                <Pressable style={styles.smallBtn} onPress={() => setShowAdmin(true)}>
+                  <Text style={styles.smallBtnText}>Manage</Text>
+                </Pressable>
+              </>
             ) : null}
-            <Pressable style={styles.smallBtn} onPress={async () => { await clearSession(); setSession(null); setShowAdmin(false); }}><Text style={styles.smallBtnText}>Sign out</Text></Pressable>
+            <Pressable
+              style={styles.smallBtn}
+              onPress={async () => {
+                await clearSession();
+                setSession(null);
+                setShowAdmin(false);
+                setShowAddressLookup(false);
+              }}
+            >
+              <Text style={styles.smallBtnText}>Sign out</Text>
+            </Pressable>
           </View>
         </View>
+        {session.user.role === 'admin' && showAddressLookup ? (
+          <View style={styles.adminAddressPanel}>
+            <View style={styles.adminAddressForm}>
+              <TextInput
+                style={styles.adminAddressInput}
+                placeholder="Enter specific address to locate on map..."
+                placeholderTextColor="#9aa0a6"
+                value={adminAddressQuery}
+                onChangeText={setAdminAddressQuery}
+                onSubmitEditing={() => void handleAdminAddressQuery()}
+                autoCorrect={false}
+                autoCapitalize="none"
+              />
+              <Pressable
+                style={[styles.adminQueryBtn, adminLookupBusy && styles.disabledBtn]}
+                disabled={adminLookupBusy}
+                onPress={() => void handleAdminAddressQuery()}
+              >
+                <Text style={styles.adminQueryBtnText}>
+                  {adminLookupBusy ? 'Finding…' : 'Find on Map'}
+                </Text>
+              </Pressable>
+            </View>
+            {adminLookupError ? <Text style={styles.adminLookupError}>{adminLookupError}</Text> : null}
+            {adminLookupResults.length > 0 ? (
+              <ScrollView style={styles.adminLookupResults} keyboardShouldPersistTaps="handled">
+                {adminLookupResults.map((item) => {
+                  const active = selectedDestination?.id === item.id;
+                  return (
+                    <TouchableOpacity
+                      key={item.id}
+                      style={[styles.adminLookupItem, active && styles.adminLookupItemActive]}
+                      onPress={() => {
+                        setSelectedDestination(item);
+                        setSelectedPin(null);
+                      }}
+                    >
+                      <Text style={styles.resultText}>{item.name}</Text>
+                      {item.address ? <Text style={styles.resultSubtext}>{item.address}</Text> : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+          </View>
+        ) : null}
         <View style={styles.areaRow}>
           {areas.map((area) => {
             const active = area.id === selectedAreaId;
@@ -330,11 +434,23 @@ const styles = StyleSheet.create({
   loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   loadingText: { color: '#155724', fontSize: 16, fontWeight: '600' },
   searchContainer: { padding: 10, paddingTop: 50, backgroundColor: '#eee', zIndex: 10 },
-  topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  roleText: { fontSize: 12, color: '#374151', fontWeight: '600', flex: 1 },
-  topActions: { flexDirection: 'row', gap: 8 },
+  topBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 },
+  roleText: { fontSize: 12, color: '#374151', fontWeight: '600', flexShrink: 1 },
+  topActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   smallBtn: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#ccc', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  smallBtnActive: { backgroundColor: '#155724', borderColor: '#155724' },
   smallBtnText: { fontSize: 12, fontWeight: '600', color: '#155724' },
+  smallBtnTextActive: { color: '#fff' },
+  adminAddressPanel: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#d1d5db', borderRadius: 8, padding: 8, marginBottom: 8 },
+  adminAddressForm: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  adminAddressInput: { flex: 1, borderWidth: 1, borderColor: '#ccc', borderRadius: 4, paddingHorizontal: 8, paddingVertical: 7, backgroundColor: '#fff', color: '#111' },
+  adminQueryBtn: { backgroundColor: '#155724', borderRadius: 4, paddingHorizontal: 12, paddingVertical: 9 },
+  adminQueryBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  disabledBtn: { opacity: 0.6 },
+  adminLookupError: { marginTop: 6, backgroundColor: '#fdecea', color: '#b00020', padding: 6, borderRadius: 6, fontSize: 12 },
+  adminLookupResults: { marginTop: 6, maxHeight: 150, borderTopWidth: 1, borderTopColor: '#eee' },
+  adminLookupItem: { paddingVertical: 8, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: '#eee' },
+  adminLookupItemActive: { backgroundColor: '#e8f5e9' },
   areaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
   areaChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 16, backgroundColor: '#fff', borderWidth: 1, borderColor: '#ccc' },
   areaChipActive: { backgroundColor: '#155724', borderColor: '#155724' },

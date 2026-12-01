@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 type Props = {
@@ -30,7 +30,7 @@ export function LoginScreen({ onAdminLogin, onDriverContinue }: Props) {
         {mode === 'choose' ? (
           <>
             <Text style={styles.label}>Email</Text>
-            <TextInput style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" placeholder="admin@gpsapp.local" placeholderTextColor="#9aa0a6" />
+            <TextInput style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" placeholder="Admin email" placeholderTextColor="#9aa0a6" />
             <Text style={styles.label}>Password</Text>
             <TextInput style={styles.input} value={password} onChangeText={setPassword} secureTextEntry placeholder="Password" placeholderTextColor="#9aa0a6" />
             <Pressable style={[styles.primary, busy && styles.disabled]} disabled={busy} onPress={() => run(() => onAdminLogin(email.trim(), password))}>

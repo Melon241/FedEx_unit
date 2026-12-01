@@ -191,6 +191,7 @@ button:disabled {
 
 .top-bar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
@@ -201,10 +202,14 @@ button:disabled {
   font-size: 13px;
   color: #374151;
   font-weight: 600;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .top-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 

@@ -113,7 +113,7 @@ export function LoginScreen({ onAdminLogin, onDriverContinue }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               autoCapitalize="none"
-              placeholder="admin1@gpsapp.local"
+              placeholder="Admin email"
             />
             <label className="form-label" htmlFor="login-password">
               Password
