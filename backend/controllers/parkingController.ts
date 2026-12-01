@@ -1,0 +1,375 @@
+import { Request, Response } from 'express';
+import { distanceMeters, type Coords } from '../utils/geo';
+import { parseDecimal, readBoundedString } from '../utils/validation';
+
+type ParkingLotGeometry = {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+};
+
+type ParkingLot = ParkingLotGeometry & { distanceMeters: number };
+
+type Bounds = {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+};
+
+type OverpassElement = {
+  type?: unknown;
+  id?: unknown;
+  lat?: unknown;
+  lon?: unknown;
+  center?: { lat?: unknown; lon?: unknown };
+  tags?: Record<string, unknown>;
+};
+
+type PhotonFeature = {
+  properties?: {
+    osm_type?: unknown;
+    osm_id?: unknown;
+    name?: unknown;
+  };
+  geometry?: { coordinates?: unknown };
+};
+
+const DEFAULT_RADIUS_METERS = 1000;
+const MAX_RADIUS_METERS = 5000;
+const MAX_RESULTS = 100;
+const MAX_UPSTREAM_ELEMENTS = 1000;
+const MAX_PARKING_NAME_LENGTH = 120;
+const MAX_OSM_ID_LENGTH = 40;
+const MAX_BBOX_SPAN_DEGREES = 0.5;
+const BBOX_GRID = 1000;
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 500;
+const OVERPASS_TIMEOUT_MS = 6000;
+const PHOTON_TIMEOUT_MS = 4000;
+
+const OVERPASS_ENDPOINTS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+];
+
+const PHOTON_URL = 'https://photon.komoot.io/api/';
+
+const cache = new Map<string, { expiresAt: number; parkingLots: ParkingLotGeometry[] }>();
+
+const parseBounds = (value: unknown): Bounds | null => {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+
+  const parts = value.split(',').map((part) => parseDecimal(part));
+  if (parts.length !== 4 || parts.some((part) => part == null)) {
+    return null;
+  }
+
+  const [south, west, north, east] = parts as number[];
+  return { south, west, north, east };
+};
+
+const isValidBounds = (bounds: Bounds) =>
+  bounds.south >= -90 &&
+  bounds.north <= 90 &&
+  bounds.west >= -180 &&
+  bounds.east <= 180 &&
+  bounds.south < bounds.north &&
+  bounds.west < bounds.east &&
+  bounds.north - bounds.south <= MAX_BBOX_SPAN_DEGREES &&
+  bounds.east - bounds.west <= MAX_BBOX_SPAN_DEGREES;
+
+const clampRadius = (value: number | null) => {
+  if (value == null) return DEFAULT_RADIUS_METERS;
+  return Math.min(Math.max(value, 50), MAX_RADIUS_METERS);
+};
+
+const snapBounds = (bounds: Bounds): Bounds => ({
+  south: Math.floor(bounds.south * BBOX_GRID) / BBOX_GRID,
+  west: Math.floor(bounds.west * BBOX_GRID) / BBOX_GRID,
+  north: Math.ceil(bounds.north * BBOX_GRID) / BBOX_GRID,
+  east: Math.ceil(bounds.east * BBOX_GRID) / BBOX_GRID,
+});
+
+const cacheKeyFor = (bounds: Bounds, radius: number) =>
+  [
+    bounds.south.toFixed(3),
+    bounds.west.toFixed(3),
+    bounds.north.toFixed(3),
+    bounds.east.toFixed(3),
+    Math.round(radius),
+  ].join(':');
+
+const boundsFromCircle = (center: Coords, radius: number): Bounds => {
+  const latDelta = radius / 111320;
+  const lngDelta =
+    radius / (111320 * Math.max(Math.cos((center.latitude * Math.PI) / 180), 0.01));
+
+  return {
+    south: center.latitude - latDelta,
+    west: center.longitude - lngDelta,
+    north: center.latitude + latDelta,
+    east: center.longitude + lngDelta,
+  };
+};
+
+const dedupe = (lots: ParkingLotGeometry[]) => {
+  const byId = new Map<string, ParkingLotGeometry>();
+  for (const lot of lots) {
+    if (!byId.has(lot.id)) byId.set(lot.id, lot);
+  }
+  return Array.from(byId.values());
+};
+
+const toParkingLots = (
+  lots: ParkingLotGeometry[],
+  center: Coords,
+  radius: number
+): ParkingLot[] =>
+  lots
+    .map((lot) => ({
+      ...lot,
+      distanceMeters: distanceMeters(center, {
+        latitude: lot.latitude,
+        longitude: lot.longitude,
+      }),
+    }))
+    .filter((lot) => lot.distanceMeters <= radius)
+    .sort((a, b) => a.distanceMeters - b.distanceMeters)
+    .slice(0, MAX_RESULTS);
+
+const fetchWithTimeout = async (
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string },
+  timeoutMs: number
+) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const firstSuccess = <T,>(promises: Promise<T>[]): Promise<T | null> =>
+  new Promise((resolve) => {
+    let failures = 0;
+    for (const promise of promises) {
+      promise.then(
+        (value) => resolve(value),
+        () => {
+          failures += 1;
+          if (failures === promises.length) resolve(null);
+        }
+      );
+    }
+  });
+
+const readOsmId = (value: unknown): string | null => {
+  const candidate = typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
+  const result = readBoundedString(candidate, MAX_OSM_ID_LENGTH);
+  return result.ok ? result.value : null;
+};
+
+const toParkingLot = (
+  latitude: unknown,
+  longitude: unknown,
+  name: unknown,
+  id: string
+): ParkingLotGeometry | null => {
+  if (typeof latitude !== 'number' || !Number.isFinite(latitude)) return null;
+  if (typeof longitude !== 'number' || !Number.isFinite(longitude)) return null;
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+
+  const cleanName = typeof name === 'string' ? readBoundedString(name, MAX_PARKING_NAME_LENGTH) : null;
+  if (cleanName && !cleanName.ok) return null;
+
+  return { id, name: cleanName?.value ?? 'Parking', latitude, longitude };
+};
+
+const elementToGeometry = (element: OverpassElement, index: number): ParkingLotGeometry[] => {
+  const latitude = element.center?.lat ?? element.lat;
+  const longitude = element.center?.lon ?? element.lon;
+
+  const type = readBoundedString(element.type, MAX_OSM_ID_LENGTH);
+  const osmId = readOsmId(element.id);
+  const id =
+    type.ok && type.value != null && osmId != null
+      ? `${type.value}/${osmId}`
+      : `overpass/${index}`;
+
+  const lot = toParkingLot(latitude, longitude, element.tags?.name, id);
+  return lot ? [lot] : [];
+};
+
+const fetchFromOverpass = async (bounds: Bounds): Promise<ParkingLotGeometry[] | null> => {
+  const query = `[out:json][timeout:15];nwr["amenity"="parking"](${bounds.south},${bounds.west},${bounds.north},${bounds.east});out center ${MAX_RESULTS};`;
+
+  const controllers: AbortController[] = [];
+
+  const attempt = async (endpoint: string): Promise<ParkingLotGeometry[]> => {
+    const controller = new AbortController();
+    controllers.push(controller);
+    const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+          'User-Agent': 'GPSApp/1.0 (nearby parking lookup)',
+        },
+        body: new URLSearchParams({ data: query }).toString(),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`Overpass ${endpoint} returned ${res.status}`);
+      }
+
+      const data = (await res.json()) as { elements?: OverpassElement[] };
+      if (!Array.isArray(data.elements)) {
+        throw new Error(`Overpass ${endpoint} returned an unexpected payload`);
+      }
+
+      return dedupe(
+        data.elements
+          .slice(0, MAX_UPSTREAM_ELEMENTS)
+          .flatMap((element, index) => elementToGeometry(element, index))
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    return await firstSuccess(OVERPASS_ENDPOINTS.map(attempt));
+  } catch (err) {
+    console.warn('Overpass parking lookup failed', err);
+    return null;
+  } finally {
+    for (const controller of controllers) controller.abort();
+  }
+};
+
+const fetchFromPhoton = async (bounds: Bounds): Promise<ParkingLotGeometry[] | null> => {
+  const bbox = [bounds.west, bounds.south, bounds.east, bounds.north]
+    .map((value) => value.toFixed(6))
+    .join(',');
+
+  try {
+    const res = await fetchWithTimeout(
+      `${PHOTON_URL}?q=parking&bbox=${bbox}&osm_tag=amenity:parking&limit=${MAX_RESULTS}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GPSApp/1.0 (nearby parking lookup)',
+        },
+      },
+      PHOTON_TIMEOUT_MS
+    );
+
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as { features?: PhotonFeature[] };
+    if (!Array.isArray(data.features)) return null;
+
+    return dedupe(
+      data.features.slice(0, MAX_UPSTREAM_ELEMENTS).flatMap((feature, index): ParkingLotGeometry[] => {
+        const coordinates = feature.geometry?.coordinates;
+        const longitude = Array.isArray(coordinates) ? coordinates[0] : undefined;
+        const latitude = Array.isArray(coordinates) ? coordinates[1] : undefined;
+
+        const properties = feature.properties ?? {};
+        const osmType = readBoundedString(properties.osm_type, MAX_OSM_ID_LENGTH);
+        const osmId = readOsmId(properties.osm_id);
+        const id =
+          osmType.ok && osmType.value != null && osmId != null
+            ? `${osmType.value}/${osmId}`
+            : `photon/${index}`;
+
+        const lot = toParkingLot(latitude, longitude, properties.name, id);
+        return lot ? [lot] : [];
+      })
+    );
+  } catch (err) {
+    console.warn('Photon parking lookup failed', err);
+    return null;
+  }
+};
+
+const storeCache = (key: string, parkingLots: ParkingLotGeometry[]) => {
+  const now = Date.now();
+
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    for (const [entryKey, entry] of cache) {
+      if (entry.expiresAt <= now) cache.delete(entryKey);
+    }
+    while (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+
+  cache.set(key, { expiresAt: now + CACHE_TTL_MS, parkingLots });
+};
+
+export const searchParking = async (req: Request, res: Response) => {
+  const lat = parseDecimal(req.query.lat);
+  const lng = parseDecimal(req.query.lng);
+
+  if (lat == null || lng == null) {
+    return res.status(400).json({ error: 'lat and lng are required numbers' });
+  }
+
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return res.status(400).json({ error: 'Coordinates are out of range' });
+  }
+
+  const radius = clampRadius(parseDecimal(req.query.radius));
+  const center = { latitude: lat, longitude: lng };
+
+  const requestedBounds = req.query.bbox != null ? parseBounds(req.query.bbox) : null;
+  if (req.query.bbox != null && requestedBounds == null) {
+    return res.status(400).json({ error: 'bbox must be "south,west,north,east"' });
+  }
+
+  const bounds = requestedBounds ?? boundsFromCircle(center, radius);
+  if (!isValidBounds(bounds)) {
+    return res.status(400).json({ error: 'bbox is out of range or too large' });
+  }
+
+  const queryBounds = snapBounds(bounds);
+  const cacheKey = cacheKeyFor(queryBounds, radius);
+  const cached = cache.get(cacheKey);
+
+  let geometryLots: ParkingLotGeometry[];
+
+  if (cached && cached.expiresAt > Date.now()) {
+    geometryLots = cached.parkingLots;
+  } else {
+    const overpassLots = await fetchFromOverpass(queryBounds);
+
+    if (overpassLots != null) {
+      geometryLots = overpassLots;
+      storeCache(cacheKey, geometryLots);
+    } else {
+      const photonLots = await fetchFromPhoton(queryBounds);
+
+      if (photonLots == null) {
+        return res.status(503).json({ error: 'Parking data is temporarily unavailable' });
+      }
+
+      geometryLots = photonLots;
+      storeCache(cacheKey, geometryLots);
+    }
+  }
+
+  res.status(200).json({ parkingLots: toParkingLots(geometryLots, center, radius) });
+};

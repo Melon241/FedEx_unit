@@ -1,0 +1,296 @@
+import { createHash, timingSafeEqual } from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import express, { NextFunction, Request, Response } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import dotenv from 'dotenv';
+import rateLimit, { type Options } from 'express-rate-limit';
+import {
+  detectArea,
+  importDataset,
+  deleteMockData,
+  searchDestinations,
+  listAreas,
+} from './backend/controllers/navigationController';
+import { listHouses } from './backend/controllers/houseController';
+import {
+  geocodeLocation,
+  reverseGeocodeLocation,
+} from './backend/controllers/geocodeController';
+import {
+  createPin,
+  deletePin,
+  getPin,
+  listPins,
+  updatePin,
+} from './backend/controllers/pinController';
+import { searchParking } from './backend/controllers/parkingController';
+import {
+  confirmPhotoUpload,
+  createPhotoUpload,
+  deleteStepPhoto,
+  getPinSteps,
+  getUploadedPhoto,
+  putUploadedPhoto,
+  savePinSteps,
+} from './backend/controllers/stepController';
+import {
+  adminLogin,
+  driverContinue,
+  driverSuggestions,
+  listDrivers,
+  me,
+} from './backend/controllers/authController';
+import {
+  approveLocationRequest,
+  createLocationRequest,
+  listLocationRequests,
+  rejectLocationRequest,
+} from './backend/controllers/requestController';
+import { ensureSeeded } from './backend/store';
+import { asyncHandler } from './backend/utils/asyncHandler';
+import { requireAuth, requireRole } from './backend/utils/auth';
+
+dotenv.config();
+
+const app = express();
+const PORT = Number(process.env.PORT ?? 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const isProd = process.env.NODE_ENV === 'production';
+
+if (!Number.isInteger(PORT) || PORT <= 0) {
+  throw new Error('PORT must be a positive integer');
+}
+
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+
+const apiToken = process.env.API_ACCESS_TOKEN;
+
+const tokenMatches = (provided: string): boolean => {
+  if (!apiToken) return true;
+
+  const expected = createHash('sha256').update(apiToken).digest();
+  const received = createHash('sha256').update(provided).digest();
+  return timingSafeEqual(expected, received);
+};
+
+const parseTrustProxy = (value?: string): boolean | number | string[] | undefined => {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.toLowerCase() === 'false') return false;
+  if (trimmed.toLowerCase() === 'true') return 1;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+
+  const hosts = trimmed.split(',').map((host) => host.trim()).filter(Boolean);
+  return hosts.length > 0 ? hosts : undefined;
+};
+
+const rateLimitHandler: Options['handler'] = (req, res, _next, options) => {
+  console.warn(
+    JSON.stringify({
+      event: 'rate_limit_exceeded',
+      method: req.method,
+      path: req.path,
+    })
+  );
+  res.status(options.statusCode).json({ error: 'Too many requests' });
+};
+
+const start = async () => {
+  await ensureSeeded();
+
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  app.set('trust proxy', trustProxy ?? 1);
+
+  app.disable('x-powered-by');
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      xFrameOptions: false,
+      referrerPolicy: { policy: 'no-referrer' },
+    })
+  );
+
+  if (allowedOrigins.size > 0) {
+    app.use(
+      cors({
+        origin: (origin, callback) => {
+          if (!origin || allowedOrigins.has(origin)) {
+            callback(null, true);
+            return;
+          }
+          callback(null, false);
+        },
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'x-api-token'],
+        maxAge: 600,
+      })
+    );
+  } else {
+    app.use(cors());
+  }
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
+  app.put(
+    '/api/uploads/pins/:pinId/:fileName',
+    express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '10mb' }),
+    asyncHandler(putUploadedPhoto)
+  );
+  app.get('/api/uploads/pins/:pinId/:fileName', asyncHandler(getUploadedPhoto));
+
+  app.use('/api', (req, res, next) => {
+    if (
+      req.path === '/health' ||
+      req.path === '/auth/admin/login' ||
+      req.path === '/auth/driver' ||
+      req.path === '/auth/driver/suggestions' ||
+      req.path.startsWith('/uploads/')
+    ) {
+      next();
+      return;
+    }
+    if (apiToken && req.get('x-api-token') !== undefined) {
+      const shared = req.get('x-api-token') ?? '';
+      if (!shared || !tokenMatches(shared.trim())) {
+        console.warn(
+          JSON.stringify({ event: 'unauthorized_request', method: req.method, path: req.path })
+        );
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+    }
+    return requireAuth(req, res, next);
+  });
+
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    res.vary('Authorization');
+    next();
+  });
+
+  app.use(
+    '/api',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 600,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+    })
+  );
+  app.use(express.json({ limit: '64kb' }));
+
+  app.post('/api/auth/admin/login', asyncHandler(adminLogin));
+  app.post('/api/auth/driver', asyncHandler(driverContinue));
+  app.get('/api/auth/driver/suggestions', asyncHandler(driverSuggestions));
+  app.get('/api/auth/me', requireAuth, asyncHandler(me));
+
+  app.post('/api/detect-area', detectArea);
+  app.get('/api/areas', listAreas);
+  app.get('/api/houses', asyncHandler(listHouses));
+  app.get('/api/search', searchDestinations);
+  app.get('/api/geocode', asyncHandler(geocodeLocation));
+  app.get('/api/reverse-geocode', asyncHandler(reverseGeocodeLocation));
+  app.get('/api/parking', asyncHandler(searchParking));
+
+  app.get('/api/pins', asyncHandler(listPins));
+  app.post('/api/pins', requireRole('admin'), asyncHandler(createPin));
+  app.get('/api/pins/:id', asyncHandler(getPin));
+  app.put('/api/pins/:id', requireRole('admin'), asyncHandler(updatePin));
+  app.delete('/api/pins/:id', requireRole('admin'), asyncHandler(deletePin));
+
+  app.get('/api/pins/:id/steps', asyncHandler(getPinSteps));
+  app.put('/api/pins/:id/steps', requireRole('admin', 'driver'), asyncHandler(savePinSteps));
+  app.post('/api/pins/:id/photos/presign', requireRole('admin', 'driver'), asyncHandler(createPhotoUpload));
+  app.post('/api/pins/:id/photos', requireRole('admin', 'driver'), asyncHandler(confirmPhotoUpload));
+  app.delete('/api/pins/:id/photos/:stepKey', requireRole('admin', 'driver'), asyncHandler(deleteStepPhoto));
+
+  app.get('/api/requests', requireRole('admin'), asyncHandler(listLocationRequests));
+  app.post('/api/requests', requireRole('driver', 'admin'), asyncHandler(createLocationRequest));
+  app.post('/api/requests/:id/approve', requireRole('admin'), asyncHandler(approveLocationRequest));
+  app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
+
+  app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
+  app.post('/api/admin/import', requireRole('admin'), importDataset);
+  app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const candidate = err as { status?: unknown };
+    const status =
+      typeof candidate?.status === 'number' && candidate.status >= 400 && candidate.status < 500
+        ? candidate.status
+        : 500;
+
+    console.warn(
+      JSON.stringify({
+        event: 'request_error',
+        method: req.method,
+        path: req.path,
+        status,
+        message: err instanceof Error ? err.message : 'Unknown error',
+      })
+    );
+
+    if (status === 400) return res.status(400).json({ error: 'Malformed request body' });
+    if (status === 413) return res.status(413).json({ error: 'Request entity too large' });
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found');
+      }
+    });
+  }
+
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(JSON.stringify({ event: 'shutdown', signal }));
+    const forceExit = setTimeout(() => process.exit(1), 10000);
+    forceExit.unref();
+    server.close(() => {
+      clearTimeout(forceExit);
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+};
+
+void start().catch((error: unknown) => {
+  console.error('Failed to start server', error);
+  process.exitCode = 1;
+});

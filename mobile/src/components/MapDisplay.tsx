@@ -71,21 +71,9 @@ const PARKING_FETCH_DEBOUNCE_MS = 450;
 const MARKER_PRESS_GUARD_MS = 400;
 const DEFAULT_ZOOM = 14;
 const PIN_DROP_ZOOM = 18.5;
-const MAX_OSM_ZOOM = 25;
+const MAX_VECTOR_ZOOM = 22;
 
-const OSM_STYLE: StyleSpecification = {
-  version: 8,
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      maxzoom: MAX_OSM_ZOOM,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
-  layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
-};
+const OPENFREEMAP_VECTOR_STYLE = 'https://tiles.openfreemap.org/styles/bright';
 
 const formatTimestamp = (value?: string) => {
   if (!value) return null;
@@ -654,7 +642,7 @@ export const MapDisplay = ({
       <Map
         ref={mapRef}
         style={styles.map}
-        mapStyle={OSM_STYLE}
+        mapStyle={OPENFREEMAP_VECTOR_STYLE}
         onPress={handleMapPress}
         onRegionDidChange={(event) =>
           handleRegionChangeComplete(boundsToRegion(event.nativeEvent.bounds))
@@ -667,7 +655,7 @@ export const MapDisplay = ({
           ref={cameraRef}
           initialViewState={{ center: initialCenter, zoom: DEFAULT_ZOOM }}
           minZoom={2}
-          maxZoom={MAX_OSM_ZOOM}
+          maxZoom={MAX_VECTOR_ZOOM}
           trackUserLocation={
             trackingEnabled && !inspectionActive
               ? compassEnabled

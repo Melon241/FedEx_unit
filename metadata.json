@@ -1,0 +1,5 @@
+{
+  "name": "GPS Unit Finder",
+  "description": "GPS-based unit finder with interactive map, saved delivery pins, step-by-step arrival instructions, photo guides, nearby parking, and admin request management.",
+  "requestFramePermissions": ["geolocation"]
+}
