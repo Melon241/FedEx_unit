@@ -8,7 +8,7 @@ import { createPin, deletePin, updatePin, type Pin } from '../api/pins';
 import { createDeleteRequest } from '../api/requests';
 import { listNearbyParking, type ParkingLot } from '../api/parking';
 import { reverseGeocode } from '../api/geocode';
-import type { HouseRecord, ZipAreaDef } from '../api/houses';
+import type { HouseRecord, ZipAreaDef, ZipBounds } from '../api/houses';
 import { useLocation } from '../hooks/useLocation';
 import { distanceMeters, formatDistance, type Coords } from '../utils/geo';
 
@@ -43,6 +43,7 @@ type MapDisplayProps = {
   onPinsChanged?: () => Promise<void> | void;
   onInspectPin?: (pin: Pin) => void;
   inspectionActive?: boolean;
+  onViewportChange?: (bounds: ZipBounds) => void;
   onRequestAdd?: (input: {
     name: string;
     address?: string;
@@ -55,7 +56,6 @@ type MapDisplayProps = {
 const OPENFREEMAP_VECTOR_STYLE = 'https://tiles.openfreemap.org/styles/bright';
 const ARRIVAL_RADIUS_METERS = 20;
 const ARRIVAL_EXIT_RADIUS_METERS = 40;
-const PIN_VISIBILITY_RADIUS_METERS = 5000;
 const PARKING_RADIUS_METERS = 1000;
 const PARKING_REFETCH_DISTANCE_METERS = 200;
 const PARKING_FETCH_DEBOUNCE_MS = 450;
@@ -111,6 +111,7 @@ export const MapDisplay = ({
   onPinsChanged,
   onInspectPin,
   inspectionActive = false,
+  onViewportChange,
   onRequestAdd,
 }: MapDisplayProps) => {
   const { location, errorMsg: locationNotice } = useLocation();
@@ -132,10 +133,12 @@ export const MapDisplay = ({
   const isPinModeRef = useRef(isPinMode);
   const locationRef = useRef(location);
   const onSelectHouseRef = useRef(onSelectHouse);
+  const onViewportChangeRef = useRef(onViewportChange);
   const lastMarkerPressAt = useRef(0);
   const lastParkingLookup = useRef<Coords | null>(null);
   const parkingRequestId = useRef(0);
   const parkingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusedSelectionKey = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
@@ -150,6 +153,10 @@ export const MapDisplay = ({
   useEffect(() => {
     onSelectHouseRef.current = onSelectHouse;
   }, [onSelectHouse]);
+
+  useEffect(() => {
+    onViewportChangeRef.current = onViewportChange;
+  }, [onViewportChange]);
 
   const userLat = location?.coords.latitude ?? null;
   const userLng = location?.coords.longitude ?? null;
@@ -184,15 +191,8 @@ export const MapDisplay = ({
           pin.id === selectedPin?.id
       );
     }
-    return pins.filter((pin) => {
-      if (pin.id === selectedPin?.id) return true;
-      if (!userCoords) return true;
-      return (
-        distanceMeters(userCoords, { latitude: pin.latitude, longitude: pin.longitude }) <=
-        PIN_VISIBILITY_RADIUS_METERS
-      );
-    });
-  }, [normalizedQuery, pins, selectedPin?.id, userCoords]);
+    return pins;
+  }, [normalizedQuery, pins, selectedPin?.id]);
 
   const fetchParkingForViewport = useCallback(async () => {
     const map = mapRef.current;
@@ -249,6 +249,22 @@ export const MapDisplay = ({
     }, PARKING_FETCH_DEBOUNCE_MS);
   }, [fetchParkingForViewport]);
 
+  const scheduleViewportNotify = useCallback(() => {
+    if (viewportTimer.current) clearTimeout(viewportTimer.current);
+    viewportTimer.current = setTimeout(() => {
+      viewportTimer.current = null;
+      const map = mapRef.current;
+      if (!map || !onViewportChangeRef.current) return;
+      const b = map.getBounds();
+      onViewportChangeRef.current({
+        south: b.getSouth(),
+        west: b.getWest(),
+        north: b.getNorth(),
+        east: b.getEast(),
+      });
+    }, 250);
+  }, []);
+
   const focusOnCoords = useCallback((coords: Coords, zoom = PIN_DROP_ZOOM) => {
     setTrackingEnabled(false);
     setIsPinMode(false);
@@ -289,13 +305,15 @@ export const MapDisplay = ({
 
   const focusOnCoordsRef = useRef(focusOnCoords);
   const scheduleParkingFetchRef = useRef(scheduleParkingFetch);
+  const scheduleViewportNotifyRef = useRef(scheduleViewportNotify);
   const startDraftRef = useRef(startDraft);
 
   useEffect(() => {
     focusOnCoordsRef.current = focusOnCoords;
     scheduleParkingFetchRef.current = scheduleParkingFetch;
+    scheduleViewportNotifyRef.current = scheduleViewportNotify;
     startDraftRef.current = startDraft;
-  }, [focusOnCoords, scheduleParkingFetch, startDraft]);
+  }, [focusOnCoords, scheduleParkingFetch, scheduleViewportNotify, startDraft]);
 
   // Destroy MapLibre instance only when MapDisplay unmounts (never on GPS ticks)
   useEffect(() => {
@@ -508,16 +526,18 @@ export const MapDisplay = ({
 
     map.on('moveend', () => {
       scheduleParkingFetchRef.current();
+      scheduleViewportNotifyRef.current();
     });
 
     map.on('load', () => {
       scheduleParkingFetchRef.current();
+      scheduleViewportNotifyRef.current();
     });
 
     mapRef.current = map;
   }, [userCoords]);
 
-  // Update 4 ZIP zone boundaries & queryable house numbers on GeoJSON sources
+  // Update configurable ZIP zone boundaries & queryable house numbers on GeoJSON sources
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady) return;
@@ -751,6 +771,10 @@ export const MapDisplay = ({
       if (parkingTimer.current) {
         clearTimeout(parkingTimer.current);
         parkingTimer.current = null;
+      }
+      if (viewportTimer.current) {
+        clearTimeout(viewportTimer.current);
+        viewportTimer.current = null;
       }
     };
   }, []);

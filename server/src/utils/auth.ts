@@ -1,9 +1,12 @@
-﻿import { Request, Response, NextFunction } from 'express';
+import { randomBytes } from 'crypto';
+import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../database/prisma';
 
 export type AuthRole = 'admin' | 'driver';
-export type AuthContext = { role: 'admin'; adminId: string; email: string } | { role: 'driver'; driverId: string; name: string };
+export type AuthContext =
+  | { role: 'admin'; adminId: string; email: string }
+  | { role: 'driver'; driverId: string; name: string };
 
 declare global {
   namespace Express {
@@ -13,10 +16,21 @@ declare global {
   }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-jwt-secret-change-me';
+const EPHEMERAL_DEV_SECRET = randomBytes(32).toString('hex');
+
+const getJwtSecret = (): string => {
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable must be set in production');
+  }
+  return EPHEMERAL_DEV_SECRET;
+};
 
 export const signAdminToken = (admin: { id: string; email: string }) =>
-  jwt.sign({ sub: admin.id, email: admin.email, role: 'admin' }, JWT_SECRET, { expiresIn: '7d' });
+  jwt.sign({ sub: admin.id, email: admin.email, role: 'admin' }, getJwtSecret(), {
+    expiresIn: '7d',
+  });
 
 export const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
   const match = /^Bearer\s+(.+)$/i.exec(req.get('authorization') ?? '');
@@ -24,7 +38,11 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
   if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as { sub?: string; email?: string; role?: string };
+    const payload = jwt.verify(token, getJwtSecret()) as {
+      sub?: string;
+      email?: string;
+      role?: string;
+    };
     if (payload.role === 'admin' && payload.sub) {
       const admin = await prisma.admin.findUnique({ where: { id: payload.sub } });
       if (!admin) return res.status(401).json({ error: 'Unauthorized' });
@@ -35,9 +53,16 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     // fall through to driver token
   }
 
-  const driver = await prisma.driverSession.findUnique({ where: { token } });
-  if (driver) {
-    req.auth = { role: 'driver', driverId: driver.id, name: driver.name };
+  const session = await prisma.driverSession.findUnique({
+    where: { token },
+    include: { driverAccount: true },
+  });
+  if (session && (!session.expiresAt || session.expiresAt > new Date())) {
+    req.auth = {
+      role: 'driver',
+      driverId: session.driverAccount?.id ?? session.id,
+      name: session.driverAccount?.name ?? session.name,
+    };
     return next();
   }
 
@@ -45,9 +70,11 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
   return res.status(401).json({ error: 'Unauthorized' });
 };
 
-export const requireRole = (...roles: AuthRole[]) => (req: Request, res: Response, next: NextFunction) => {
-  if (!req.auth || !roles.includes(req.auth.role)) {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
-  return next();
-};
+export const requireRole =
+  (...roles: AuthRole[]) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    if (!req.auth || !roles.includes(req.auth.role)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    return next();
+  };

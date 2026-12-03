@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapDisplay } from './components/MapDisplay';
 import { PinDetailScreen } from './screens/PinDetailScreen';
 import { LoginScreen } from './screens/LoginScreen';
 import { AdminScreen } from './screens/AdminScreen';
 import { apiFetch } from './api/client';
 import { geocodeQuery, type GeocodeResult } from './api/geocode';
-import { listHouses, type HouseRecord, type ZipAreaDef } from './api/houses';
-import { listPins, type Pin } from './api/pins';
+import { listHouses, type HouseRecord, type ZipAreaDef, type ZipBounds } from './api/houses';
+import { listPinsPage, type Pin } from './api/pins';
 import {
   adminLogin,
   clearSession,
@@ -51,6 +51,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [destinations, setDestinations] = useState<Building[]>([]);
   const [pins, setPins] = useState<Pin[]>([]);
+  const [searchedPins, setSearchedPins] = useState<Pin[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [zipAreas, setZipAreas] = useState<ZipAreaDef[]>([]);
   const [zipHouses, setZipHouses] = useState<HouseRecord[]>([]);
@@ -67,6 +68,8 @@ export default function App() {
   const [adminLookupError, setAdminLookupError] = useState<string | null>(null);
   const [adminLookupResults, setAdminLookupResults] = useState<Building[]>([]);
   const pendingAreaFocus = useRef<string | null>(null);
+  const viewportBboxRef = useRef<ZipBounds | null>(null);
+  const viewportReqIdRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,38 +95,40 @@ export default function App() {
     };
   }, []);
 
+  const loadAreasAndHouses = useCallback(async () => {
+    if (!session) return;
+    try {
+      const [areasRes, housesRes] = await Promise.allSettled([
+        apiFetch('/api/areas').then((res) => res.json() as Promise<{ areas?: Area[] }>),
+        listHouses({ bbox: viewportBboxRef.current, limit: 250 }),
+      ]);
+      if (areasRes.status === 'fulfilled') {
+        const next = Array.isArray(areasRes.value.areas) ? areasRes.value.areas : [];
+        setAreas(next);
+        setSelectedAreaId((prev) =>
+          prev && next.some((a) => a.id === prev) ? prev : (next[0]?.id ?? null)
+        );
+      }
+      if (housesRes.status === 'fulfilled') {
+        setZipAreas(housesRes.value.areas);
+        setZipHouses(housesRes.value.houses);
+        if (areasRes.status !== 'fulfilled' && housesRes.value.areas.length > 0) {
+          const next = housesRes.value.areas;
+          setAreas(next.map((a) => ({ id: a.id, name: a.name })));
+          setSelectedAreaId((prev) =>
+            prev && next.some((a) => a.id === prev) ? prev : (next[0]?.id ?? null)
+          );
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load areas and house numbers', err);
+    }
+  }, [session]);
+
   useEffect(() => {
     if (!session) return;
-    let cancelled = false;
-    const loadAreasAndHouses = async () => {
-      try {
-        const [areasRes, housesRes] = await Promise.allSettled([
-          apiFetch('/api/areas').then((res) => res.json() as Promise<{ areas?: Area[] }>),
-          listHouses(),
-        ]);
-        if (cancelled) return;
-        if (areasRes.status === 'fulfilled') {
-          const next = Array.isArray(areasRes.value.areas) ? areasRes.value.areas : [];
-          setAreas(next);
-          setSelectedAreaId((prev) => prev ?? next[0]?.id ?? null);
-        }
-        if (housesRes.status === 'fulfilled') {
-          setZipAreas(housesRes.value.areas);
-          setZipHouses(housesRes.value.houses);
-          if (areasRes.status !== 'fulfilled' && housesRes.value.areas.length > 0) {
-            setAreas(housesRes.value.areas.map((a) => ({ id: a.id, name: a.name })));
-            setSelectedAreaId((prev) => prev ?? housesRes.value.areas[0]?.id ?? null);
-          }
-        }
-      } catch (err) {
-        console.warn('Could not load areas and house numbers', err);
-      }
-    };
     void loadAreasAndHouses();
-    return () => {
-      cancelled = true;
-    };
-  }, [session]);
+  }, [loadAreasAndHouses, session]);
 
   useEffect(() => {
     if (!session) return;
@@ -133,7 +138,10 @@ export default function App() {
       const areaParam = selectedAreaId ? `&areaId=${encodeURIComponent(selectedAreaId)}` : '';
       const [destResult, pinResult] = await Promise.allSettled([
         apiFetch(`/api/search?query=${areaParam}`).then((res) => res.json()),
-        listPins(),
+        listPinsPage({
+          bbox: viewportBboxRef.current,
+          limit: 250,
+        }),
       ]);
       if (cancelled) return;
       if (destResult.status === 'fulfilled') {
@@ -151,7 +159,7 @@ export default function App() {
         console.warn('Could not load destinations', destResult.reason);
       }
       if (pinResult.status === 'fulfilled') {
-        setPins(Array.isArray(pinResult.value) ? pinResult.value : []);
+        setPins(pinResult.value.pins);
       } else {
         console.warn('Could not load pins', pinResult.reason);
       }
@@ -170,14 +178,60 @@ export default function App() {
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const refreshPins = async () => {
+  useEffect(() => {
+    if (!session || normalizedQuery.length < 2) {
+      setSearchedPins([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void listPinsPage({ query: normalizedQuery, limit: 50 })
+        .then((page) => {
+          if (!cancelled) setSearchedPins(page.pins);
+        })
+        .catch(() => {
+          if (!cancelled) setSearchedPins([]);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [normalizedQuery, session]);
+
+  const refreshPins = useCallback(async () => {
     try {
-      const data = await listPins();
-      setPins(Array.isArray(data) ? data : []);
+      const page = await listPinsPage({
+        bbox: viewportBboxRef.current,
+        limit: 250,
+      });
+      setPins(page.pins);
     } catch (err) {
       console.warn('Could not refresh pins', err);
     }
-  };
+  }, []);
+
+  const handleViewportChange = useCallback(
+    (bounds: ZipBounds) => {
+      viewportBboxRef.current = bounds;
+      if (!session) return;
+      const reqId = ++viewportReqIdRef.current;
+      void Promise.allSettled([
+        listPinsPage({ bbox: bounds, limit: 250 }),
+        listHouses({ bbox: bounds, limit: 250 }),
+      ]).then(([pinsRes, housesRes]) => {
+        if (reqId !== viewportReqIdRef.current) return;
+        if (pinsRes.status === 'fulfilled') {
+          setPins(pinsRes.value.pins);
+        }
+        if (housesRes.status === 'fulfilled') {
+          setZipAreas(housesRes.value.areas);
+          setZipHouses(housesRes.value.houses);
+        }
+      });
+    },
+    [session]
+  );
 
   const handleAdminAddressQuery = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,7 +244,7 @@ export default function App() {
     setAdminLookupError(null);
     try {
       const [housesRes, geoRes] = await Promise.allSettled([
-        listHouses({ query: trimmed }),
+        listHouses({ query: trimmed, limit: 25 }),
         geocodeQuery(trimmed),
       ]);
       const matchedHouses =
@@ -234,15 +288,24 @@ export default function App() {
     return Array.from(merged.values());
   }, [queriedHouses, zipHouses]);
 
+  const mapPins = useMemo(() => {
+    const merged = new Map<string, Pin>();
+    for (const p of pins) merged.set(p.id, p);
+    for (const p of searchedPins) merged.set(p.id, p);
+    if (selectedPin) merged.set(selectedPin.id, selectedPin);
+    return Array.from(merged.values());
+  }, [pins, searchedPins, selectedPin]);
+
   const searchResults = useMemo(() => {
     if (!normalizedQuery) return [];
-    return pins.filter(
+    const source = normalizedQuery.length >= 2 && searchedPins.length > 0 ? searchedPins : pins;
+    return source.filter(
       (p) =>
         p.name.toLowerCase().includes(normalizedQuery) ||
         (p.address ?? '').toLowerCase().includes(normalizedQuery) ||
         (p.notes ?? '').toLowerCase().includes(normalizedQuery)
     );
-  }, [pins, normalizedQuery]);
+  }, [pins, searchedPins, normalizedQuery]);
 
   if (!authReady) {
     return (
@@ -275,6 +338,7 @@ export default function App() {
         onClose={() => {
           setShowAdmin(false);
           void refreshPins();
+          void loadAreasAndHouses();
         }}
       />
     );
@@ -461,7 +525,7 @@ export default function App() {
         destination={selectedDestination}
         selectedPin={selectedPin}
         query={searchQuery}
-        pins={pins}
+        pins={mapPins}
         zipAreas={zipAreas}
         selectedAreaId={selectedAreaId}
         houses={allHouses}
@@ -469,6 +533,7 @@ export default function App() {
           setSelectedDestination(houseToBuilding(house));
           setSelectedPin(null);
         }}
+        onViewportChange={handleViewportChange}
         onPinsChanged={refreshPins}
         onInspectPin={setInspectedPin}
         inspectionActive={!!inspectedPin}

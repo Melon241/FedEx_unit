@@ -4,8 +4,19 @@ import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
 import rateLimit, { type Options } from 'express-rate-limit';
-import { detectArea, importDataset, deleteMockData, searchDestinations, listAreas } from './controllers/navigationController';
-import { geocodeLocation } from './controllers/geocodeController';
+import {
+  createArea,
+  deleteArea,
+  detectArea,
+  importDataset,
+  deleteMockData,
+  searchDestinations,
+  listAreas,
+  updateArea,
+  ensureZipAreasSeeded,
+} from './controllers/navigationController';
+import { geocodeLocation, reverseGeocodeLocation } from './controllers/geocodeController';
+import { listHouses } from './controllers/houseController';
 import { createPin, deletePin, getPin, listPins, updatePin } from './controllers/pinController';
 import { searchParking } from './controllers/parkingController';
 import {
@@ -15,7 +26,13 @@ import {
   getPinSteps,
   savePinSteps,
 } from './controllers/stepController';
-import { adminLogin, driverContinue, listDrivers, me } from './controllers/authController';
+import {
+  adminLogin,
+  driverContinue,
+  driverSuggestions,
+  listDrivers,
+  me,
+} from './controllers/authController';
 import {
   approveLocationRequest,
   createLocationRequest,
@@ -32,7 +49,14 @@ dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST || '0.0.0.0';
+const rawHost = process.env.HOST?.trim();
+const HOST =
+  !rawHost ||
+  /^host$/i.test(rawHost) ||
+  rawHost.includes('<') ||
+  rawHost.includes('[')
+    ? '0.0.0.0'
+    : rawHost;
 
 if (!Number.isInteger(PORT) || PORT <= 0) {
   throw new Error('PORT must be a positive integer');
@@ -82,6 +106,15 @@ const start = async () => {
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
+  await ensureZipAreasSeeded().catch((error: unknown) => {
+    console.warn(
+      JSON.stringify({
+        event: 'zip_seed_skipped',
+        message: error instanceof Error ? error.message : 'Unknown error',
+      })
+    );
+  });
+
   app.disable('x-powered-by');
 
   app.use(
@@ -111,17 +144,27 @@ const start = async () => {
         callback(null, false);
       },
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-api-token'],
       maxAge: 600,
     })
   );
 
-  app.get('/api/health', (_req, res) => {
-    res.status(200).json({ status: 'ok' });
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      return res.status(200).json({ status: 'ok', database: 'connected' });
+    } catch {
+      return res.status(503).json({ status: 'error', database: 'unavailable' });
+    }
   });
 
   app.use('/api', (req, res, next) => {
-    if (req.path === '/health' || req.path === '/auth/admin/login' || req.path === '/auth/driver') {
+    if (
+      req.path === '/health' ||
+      req.path === '/auth/admin/login' ||
+      req.path === '/auth/driver' ||
+      req.path === '/auth/driver/suggestions'
+    ) {
       next();
       return;
     }
@@ -208,16 +251,33 @@ const start = async () => {
       store: await createRateLimitStore('geocode'),
     })
   );
+  app.use(
+    '/api/reverse-geocode',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 60,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      store: await createRateLimitStore('reverse-geocode'),
+    })
+  );
   app.use(express.json({ limit: '64kb' }));
 
   app.post('/api/auth/admin/login', asyncHandler(adminLogin));
   app.post('/api/auth/driver', asyncHandler(driverContinue));
+  app.get('/api/auth/driver/suggestions', asyncHandler(driverSuggestions));
   app.get('/api/auth/me', requireAuth, asyncHandler(me));
 
-  app.post('/api/detect-area', detectArea);
-  app.get('/api/areas', listAreas);
-  app.get('/api/search', searchDestinations);
+  app.post('/api/detect-area', asyncHandler(detectArea));
+  app.get('/api/areas', asyncHandler(listAreas));
+  app.post('/api/areas', requireRole('admin'), asyncHandler(createArea));
+  app.put('/api/areas/:id', requireRole('admin'), asyncHandler(updateArea));
+  app.delete('/api/areas/:id', requireRole('admin'), asyncHandler(deleteArea));
+  app.get('/api/houses', asyncHandler(listHouses));
+  app.get('/api/search', asyncHandler(searchDestinations));
   app.get('/api/geocode', asyncHandler(geocodeLocation));
+  app.get('/api/reverse-geocode', asyncHandler(reverseGeocodeLocation));
   app.get('/api/parking', asyncHandler(searchParking));
 
   app.get('/api/pins', asyncHandler(listPins));
@@ -238,7 +298,7 @@ const start = async () => {
   app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
 
   app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
-  app.post('/api/admin/import', requireRole('admin'), importDataset);
+  app.post('/api/admin/import', requireRole('admin'), asyncHandler(importDataset));
   app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {

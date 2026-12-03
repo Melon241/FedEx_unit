@@ -15,12 +15,30 @@ model Admin {
   updatedAt    DateTime @updatedAt
 }
 
+model DriverAccount {
+  id               String            @id @default(uuid())
+  name             String
+  normalizedName   String            @unique
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  sessions         DriverSession[]
+  locationRequests LocationRequest[]
+
+  @@index([updatedAt])
+}
+
 model DriverSession {
-  id        String   @id @default(uuid())
-  name      String
-  token     String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id              String         @id @default(uuid())
+  name            String
+  token           String         @unique
+  driverAccountId String?
+  expiresAt       DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  driverAccount   DriverAccount? @relation(fields: [driverAccountId], references: [id], onDelete: Cascade)
+
+  @@index([driverAccountId])
+  @@index([expiresAt])
 }
 
 model Pin {
@@ -34,21 +52,28 @@ model Pin {
   updatedAt DateTime    @updatedAt
   steps     PinStep[]
   photos    StepPhoto[]
+
+  @@index([createdAt])
+  @@index([latitude, longitude], map: "Pin_lat_lng_idx")
 }
 
 model LocationRequest {
-  id          String   @id @default(uuid())
-  type        String
-  status      String   @default("pending")
-  pinId       String?
-  name        String?
-  address     String?
-  notes       String?
-  latitude    Float?
-  longitude   Float?
-  requestedBy String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id              String         @id @default(uuid())
+  type            String
+  status          String         @default("pending")
+  pinId           String?
+  name            String?
+  address         String?
+  notes           String?
+  latitude        Float?
+  longitude       Float?
+  requestedBy     String
+  driverAccountId String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  driverAccount   DriverAccount? @relation(fields: [driverAccountId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
 }
 
 model PinStep {
@@ -80,4 +105,57 @@ model StepPhoto {
 
   @@unique([pinId, stepKey])
   @@index([pinId])
+}
+
+model ZipArea {
+  id             String         @id
+  zipCode        String         @default("")
+  name           String
+  city           String         @default("")
+  state          String         @default("")
+  country        String         @default("US")
+  centerLat      Float
+  centerLng      Float
+  south          Float
+  west           Float
+  north          Float
+  east           Float
+  active         Boolean        @default(true)
+  sortOrder      Int            @default(0)
+  housesSyncedAt DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  houses         HouseAddress[]
+
+  @@index([active, sortOrder], map: "ZipArea_active_sortOrder_idx")
+  @@index([zipCode], map: "ZipArea_zipCode_idx")
+}
+
+model HouseAddress {
+  id          String   @id
+  zipId       String
+  housenumber String
+  street      String
+  city        String   @default("")
+  address     String
+  latitude    Float
+  longitude   Float
+  source      String   @default("seed")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  zipArea     ZipArea  @relation(fields: [zipId], references: [id], onDelete: Cascade)
+
+  @@index([zipId])
+  @@index([zipId, housenumber])
+  @@index([latitude, longitude], map: "HouseAddress_lat_lng_idx")
+}
+
+model GeocodeCache {
+  key       String   @id
+  value     Json
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
 }

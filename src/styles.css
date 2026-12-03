@@ -293,9 +293,11 @@ button:disabled {
 
 .area-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 8px;
   margin-bottom: 8px;
+  padding-bottom: 2px;
 }
 
 .area-chip {
@@ -306,6 +308,8 @@ button:disabled {
   font-size: 12px;
   font-weight: 600;
   color: #155724;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .area-chip-active {
@@ -864,6 +868,63 @@ button:disabled {
 
 .admin-reject {
   background: #b00020;
+}
+
+.admin-secondary-btn {
+  background: #e5e7eb;
+  color: #111827;
+}
+
+.admin-zip-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-zip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.admin-zip-submit {
+  width: 100%;
+}
+
+.admin-area-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-status {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.admin-status-active {
+  background: #d4edda;
+  color: #155724;
+}
+
+.admin-status-inactive {
+  background: #e5e7eb;
+  color: #4b5563;
+}
+
+.admin-load-more-btn {
+  width: 100%;
+  margin: 4px 0 10px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #155724;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 /* Detail Overlay & Screen */

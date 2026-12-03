@@ -26,6 +26,7 @@ type NominatimPlace = {
   lon?: string;
   name?: string;
   display_name?: string;
+  boundingbox?: [string, string, string, string];
   address?: NominatimAddress;
   error?: string;
 };
@@ -40,6 +41,9 @@ export type NominatimSearchItem = {
   street: string;
   zip: string;
   city: string;
+  state: string;
+  country: string;
+  boundingbox?: { south: number; west: number; north: number; east: number };
 };
 
 export type NominatimReverseItem = {
@@ -138,6 +142,24 @@ const parsePlace = (place: NominatimPlace): NominatimSearchItem | null => {
     place.osm_id ?? place.place_id ?? `${longitude},${latitude}`
   }`;
 
+  let boundingbox: { south: number; west: number; north: number; east: number } | undefined;
+  if (Array.isArray(place.boundingbox) && place.boundingbox.length === 4) {
+    const south = parseDecimal(place.boundingbox[0]);
+    const north = parseDecimal(place.boundingbox[1]);
+    const west = parseDecimal(place.boundingbox[2]);
+    const east = parseDecimal(place.boundingbox[3]);
+    if (
+      south != null &&
+      north != null &&
+      west != null &&
+      east != null &&
+      south < north &&
+      west < east
+    ) {
+      boundingbox = { south, west, north, east };
+    }
+  }
+
   return {
     id,
     name,
@@ -148,6 +170,9 @@ const parsePlace = (place: NominatimPlace): NominatimSearchItem | null => {
     street,
     zip,
     city,
+    state: asText(addr.state),
+    country: asText(addr.country).toUpperCase() || 'US',
+    boundingbox,
   };
 };
 
