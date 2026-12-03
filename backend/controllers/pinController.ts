@@ -1,18 +1,106 @@
 import { Request, Response } from 'express';
+import { deleteObject, isR2Configured } from '../services/r2';
 import { store } from '../store';
-import { parseDecimal, readBoundedString } from '../utils/validation';
+import {
+  parseBboxParam,
+  parseDecimal,
+  parsePaginationParams,
+  readBoundedString,
+} from '../utils/validation';
 
 const MAX_NAME_LENGTH = 120;
 const MAX_NOTES_LENGTH = 4000;
 const MAX_ADDRESS_LENGTH = 300;
+const MAX_QUERY_LENGTH = 120;
 
-export const listPins = async (_req: Request, res: Response) => {
-  const pins = store.listPins();
-  res.status(200).json({ pins });
+const deletePhotoObjects = async (keys: string[]): Promise<void> => {
+  if (!isR2Configured() || keys.length === 0) return;
+  await Promise.all(
+    keys.map(async (key) => {
+      try {
+        await deleteObject(key);
+      } catch (err) {
+        console.warn(
+          JSON.stringify({
+            event: 'r2_delete_failed',
+            key,
+            message: err instanceof Error ? err.message : 'Unknown error',
+          })
+        );
+      }
+    })
+  );
+};
+
+export const listPins = async (req: Request, res: Response) => {
+  const bboxResult = parseBboxParam(req.query.bbox);
+  if (!bboxResult.ok) {
+    return res.status(400).json({ error: 'Invalid bbox parameter. Expected south,west,north,east' });
+  }
+
+  const queryResult = readBoundedString(req.query.query, MAX_QUERY_LENGTH);
+  if (!queryResult.ok) {
+    return res.status(400).json({ error: 'Invalid query parameter' });
+  }
+
+  let lat: number | undefined;
+  let lng: number | undefined;
+  let radiusMeters: number | undefined;
+  if (req.query.lat !== undefined || req.query.lng !== undefined) {
+    const parsedLat = parseDecimal(req.query.lat);
+    const parsedLng = parseDecimal(req.query.lng);
+    if (
+      parsedLat == null ||
+      parsedLng == null ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      parsedLng < -180 ||
+      parsedLng > 180
+    ) {
+      return res.status(400).json({ error: 'Invalid lat/lng parameters' });
+    }
+    lat = parsedLat;
+    lng = parsedLng;
+
+    const rawRadius = req.query.radius !== undefined ? parseDecimal(req.query.radius) : 5000;
+    if (rawRadius == null || rawRadius < 50 || rawRadius > 200_000) {
+      return res.status(400).json({ error: 'radius must be between 50 and 200000 meters' });
+    }
+    radiusMeters = rawRadius;
+  }
+
+  const hasFilters = Boolean(bboxResult.value || queryResult.value || lat !== undefined);
+  const page = parsePaginationParams(req.query as Record<string, unknown>, {
+    defaultLimit: hasFilters ? 200 : 500,
+    maxLimit: 500,
+  });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
+
+  const result = await store.listPinsPaginated({
+    bbox: bboxResult.value,
+    lat,
+    lng,
+    radiusMeters,
+    query: queryResult.value ?? undefined,
+    limit: page.limit,
+    offset: page.offset,
+    cursor: page.cursor,
+  });
+
+  res.status(200).json({
+    pins: result.items,
+    total: result.total,
+    limit: result.limit,
+    offset: result.offset,
+    hasMore: result.hasMore,
+    nextCursor: result.nextCursor,
+  });
 };
 
 export const getPin = async (req: Request, res: Response) => {
-  const pin = store.getPin(req.params.id);
+  const pin = await store.getPin(req.params.id);
   if (!pin) {
     return res.status(404).json({ error: 'Pin not found' });
   }
@@ -41,7 +129,7 @@ export const createPin = async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Pin name is required' });
   }
 
-  const pin = store.createPin({
+  const pin = await store.createPin({
     name: cleanName.value,
     notes: cleanNotes.value,
     address: cleanAddress.value,
@@ -56,7 +144,7 @@ export const updatePin = async (req: Request, res: Response) => {
   const { id } = req.params;
   const { name, notes, address, latitude, longitude } = req.body ?? {};
 
-  const existing = store.getPin(id);
+  const existing = await store.getPin(id);
   if (!existing) {
     return res.status(404).json({ error: 'Pin not found' });
   }
@@ -101,17 +189,18 @@ export const updatePin = async (req: Request, res: Response) => {
     data.longitude = lng;
   }
 
-  const pin = store.updatePin(id, data);
+  const pin = await store.updatePin(id, data);
   res.status(200).json({ pin });
 };
 
 export const deletePin = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const existing = store.getPin(id);
+  const existing = await store.getPin(id);
   if (!existing) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  store.deletePin(id);
+  const keys = await store.deletePin(id);
+  await deletePhotoObjects(keys);
   res.status(204).send();
 };

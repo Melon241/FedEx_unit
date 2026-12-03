@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { store } from '../store';
@@ -15,10 +16,21 @@ declare global {
   }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-jwt-secret-change-me';
+const EPHEMERAL_DEV_SECRET = randomBytes(32).toString('hex');
+
+const getJwtSecret = (): string => {
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable must be set in production');
+  }
+  return EPHEMERAL_DEV_SECRET;
+};
 
 export const signAdminToken = (admin: { id: string; email: string }) =>
-  jwt.sign({ sub: admin.id, email: admin.email, role: 'admin' }, JWT_SECRET, { expiresIn: '7d' });
+  jwt.sign({ sub: admin.id, email: admin.email, role: 'admin' }, getJwtSecret(), {
+    expiresIn: '7d',
+  });
 
 export const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
   const match = /^Bearer\s+(.+)$/i.exec(req.get('authorization') ?? '');
@@ -26,9 +38,13 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
   if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as { sub?: string; email?: string; role?: string };
+    const payload = jwt.verify(token, getJwtSecret()) as {
+      sub?: string;
+      email?: string;
+      role?: string;
+    };
     if (payload.role === 'admin' && payload.sub) {
-      const admin = store.findAdminById(payload.sub);
+      const admin = await store.findAdminById(payload.sub);
       if (!admin) return res.status(401).json({ error: 'Unauthorized' });
       req.auth = { role: 'admin', adminId: admin.id, email: admin.email };
       return next();
@@ -37,7 +53,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     // fall through to driver token
   }
 
-  const driver = store.findDriverByToken(token);
+  const driver = await store.findDriverByToken(token);
   if (driver) {
     req.auth = { role: 'driver', driverId: driver.id, name: driver.name };
     return next();

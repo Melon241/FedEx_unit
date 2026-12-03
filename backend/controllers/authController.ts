@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
 import { store } from '../store';
-import { readBoundedString } from '../utils/validation';
+import { parsePaginationParams, readBoundedString } from '../utils/validation';
 import { signAdminToken } from '../utils/auth';
 
 export const adminLogin = async (req: Request, res: Response) => {
@@ -13,7 +13,7 @@ export const adminLogin = async (req: Request, res: Response) => {
   }
 
   const email = emailResult.value.toLowerCase();
-  const admin = store.findAdminByEmail(email);
+  const admin = await store.findAdminByEmail(email);
   if (!admin || !(await bcrypt.compare(passwordResult.value, admin.passwordHash))) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
@@ -33,7 +33,7 @@ export const driverContinue = async (req: Request, res: Response) => {
   }
 
   const token = randomUUID();
-  const { driver, created } = store.findOrCreateDriverSession(displayName, token);
+  const { driver, created } = await store.findOrCreateDriverSession(displayName, token);
 
   return res.status(created ? 201 : 200).json({
     token,
@@ -46,7 +46,7 @@ export const driverSuggestions = async (req: Request, res: Response) => {
   if (!queryResult.ok) {
     return res.status(400).json({ error: 'Invalid query parameter' });
   }
-  const suggestions = store.listDriverNameSuggestions(queryResult.value ?? '', 8);
+  const suggestions = await store.listDriverNameSuggestions(queryResult.value ?? '', 8);
   return res.status(200).json({ suggestions });
 };
 
@@ -58,7 +58,30 @@ export const me = async (req: Request, res: Response) => {
   return res.status(200).json({ user: { role: 'driver', id: req.auth.driverId, name: req.auth.name } });
 };
 
-export const listDrivers = async (_req: Request, res: Response) => {
-  const drivers = store.listDrivers();
-  return res.status(200).json({ drivers });
+export const listDrivers = async (req: Request, res: Response) => {
+  const queryResult = readBoundedString(req.query.query, 120);
+  if (!queryResult.ok) {
+    return res.status(400).json({ error: 'Invalid query parameter' });
+  }
+
+  const page = parsePaginationParams(req.query as Record<string, unknown>, {
+    defaultLimit: 50,
+    maxLimit: 200,
+  });
+  if (!page.ok) {
+    return res.status(400).json({ error: page.error });
+  }
+
+  const result = await store.listDriversPaginated({
+    query: queryResult.value ?? undefined,
+    limit: page.limit,
+    offset: page.offset,
+  });
+  return res.status(200).json({
+    drivers: result.items,
+    total: result.total,
+    limit: result.limit,
+    offset: result.offset,
+    hasMore: result.hasMore,
+  });
 };

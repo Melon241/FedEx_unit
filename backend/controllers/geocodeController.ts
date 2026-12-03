@@ -176,7 +176,7 @@ export const geocodeLocation = async (req: Request, res: Response): Promise<void
     ? `search:${normalized}:${latitude!.toFixed(2)},${longitude!.toFixed(2)}`
     : `search:${normalized}`;
 
-  const cached = getCachedGeocode<GeocodeResult[]>(cacheKey);
+  const cached = await getCachedGeocode<GeocodeResult[]>(cacheKey);
   if (cached) {
     res.status(200).json({ results: cached, cached: true });
     return;
@@ -196,7 +196,7 @@ export const geocodeLocation = async (req: Request, res: Response): Promise<void
       latitude: item.latitude,
       longitude: item.longitude,
     }));
-    setCachedGeocode(cacheKey, results);
+    await setCachedGeocode(cacheKey, results);
     res.status(200).json({ results, cached: false });
     return;
   }
@@ -204,14 +204,14 @@ export const geocodeLocation = async (req: Request, res: Response): Promise<void
   const photonResults = await fallbackPhotonSearch(queryResult.value, latitude, longitude);
   if (photonResults !== null) {
     if (photonResults.length > 0 || nominatimItems !== null) {
-      setCachedGeocode(cacheKey, photonResults);
+      await setCachedGeocode(cacheKey, photonResults);
     }
     res.status(200).json({ results: photonResults, cached: false });
     return;
   }
 
   if (nominatimItems !== null) {
-    setCachedGeocode(cacheKey, []);
+    await setCachedGeocode(cacheKey, []);
     res.status(200).json({ results: [], cached: false });
     return;
   }
@@ -236,7 +236,7 @@ export const reverseGeocodeLocation = async (req: Request, res: Response): Promi
   }
 
   const cacheKey = `reverse:${latitude.toFixed(5)},${longitude.toFixed(5)}`;
-  const cached = getCachedGeocode<ReverseCacheValue>(cacheKey);
+  const cached = await getCachedGeocode<ReverseCacheValue>(cacheKey);
   if (cached) {
     res.status(200).json({
       address: cached.address,
@@ -254,7 +254,7 @@ export const reverseGeocodeLocation = async (req: Request, res: Response): Promi
       name: nominatimResult.name,
       address: nominatimResult.address,
     };
-    setCachedGeocode(cacheKey, value);
+    await setCachedGeocode(cacheKey, value);
     res.status(200).json({
       address: value.address,
       name: value.name,
@@ -268,7 +268,7 @@ export const reverseGeocodeLocation = async (req: Request, res: Response): Promi
   const photonResult = await fallbackPhotonReverse(latitude, longitude);
   if (photonResult !== null) {
     if (photonResult.address) {
-      setCachedGeocode(cacheKey, photonResult);
+      await setCachedGeocode(cacheKey, photonResult);
     }
     res.status(200).json({
       address: photonResult.address,

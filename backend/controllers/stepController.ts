@@ -1,6 +1,16 @@
-import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
+import {
+  buildPhotoKey,
+  createPresignedUploadUrl,
+  deleteObject,
+  getPublicPhotoUrl,
+  isR2Configured,
+  isR2PhotoServingConfigured,
+  objectExists,
+  UPLOAD_EXPIRES_IN,
+} from '../services/r2';
 import { store } from '../store';
+import { signLocalUploadToken, verifyLocalUploadToken } from '../utils/uploadToken';
 import { readBoundedString } from '../utils/validation';
 
 const MAX_STEP_ENTRIES = 100;
@@ -8,7 +18,6 @@ const MAX_STEP_ID_LENGTH = 80;
 const MAX_TITLE_LENGTH = 200;
 const MAX_OBJECT_KEY_LENGTH = 500;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
-const UPLOAD_EXPIRES_IN = 300;
 const STEP_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
 const OBJECT_KEY_PATTERN = /^pins\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.[a-z0-9]+$/;
 
@@ -59,9 +68,30 @@ const readStepKeyList = (value: unknown): string[] | null => {
   return keys;
 };
 
-const buildState = (pinId: string): StepState => {
-  const steps = store.getPinSteps(pinId);
-  const photos = store.getPinPhotos(pinId);
+const deleteR2Objects = async (keys: string[]): Promise<void> => {
+  if (!isR2Configured() || keys.length === 0) return;
+  await Promise.all(
+    keys.map(async (key) => {
+      try {
+        await deleteObject(key);
+      } catch (err) {
+        console.warn(
+          JSON.stringify({
+            event: 'r2_delete_failed',
+            key,
+            message: err instanceof Error ? err.message : 'Unknown error',
+          })
+        );
+      }
+    })
+  );
+};
+
+const buildState = async (pinId: string): Promise<StepState> => {
+  const [steps, photos] = await Promise.all([
+    store.getPinSteps(pinId),
+    store.getPinPhotos(pinId),
+  ]);
 
   const photoByStep = new Map(photos.map((photo) => [photo.stepKey, photo]));
   const details: Record<string, StoredDetail> = {};
@@ -92,16 +122,16 @@ const buildState = (pinId: string): StepState => {
 
 export const getPinSteps = async (req: Request, res: Response) => {
   const pinId = req.params.id;
-  if (!store.getPin(pinId)) {
+  if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  return res.status(200).json({ state: buildState(pinId) });
+  return res.status(200).json({ state: await buildState(pinId) });
 };
 
 export const savePinSteps = async (req: Request, res: Response) => {
   const pinId = req.params.id;
-  if (!store.getPin(pinId)) {
+  if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
@@ -143,14 +173,15 @@ export const savePinSteps = async (req: Request, res: Response) => {
   const photoKeys = Object.values(details)
     .map((detail) => detail.photoKey)
     .filter((key): key is string => Boolean(key));
-  const existingPhotos = store.getPinPhotos(pinId);
+  const existingPhotos = await store.getPinPhotos(pinId);
 
   if (photoKeys.some((key) => !existingPhotos.some((photo) => photo.objectKey === key))) {
     return res.status(400).json({ error: 'A referenced photo does not belong to this pin' });
   }
 
-  store.savePinStepsAndPrune(pinId, keys, details, customSteps);
-  return res.status(200).json({ state: buildState(pinId) });
+  const staleKeys = await store.savePinStepsAndPrune(pinId, keys, details, customSteps);
+  await deleteR2Objects(staleKeys);
+  return res.status(200).json({ state: await buildState(pinId) });
 };
 
 export const createPhotoUpload = async (req: Request, res: Response) => {
@@ -163,16 +194,35 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   if (!stepKey || !extension || size == null) {
     return res.status(400).json({ error: 'stepKey, contentType and size are invalid' });
   }
-  if (!store.getPin(pinId)) {
+  if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  const key = `pins/${pinId}/${stepKey}-${randomUUID()}.${extension}`;
+  const key = buildPhotoKey(pinId, stepKey, extension);
+
+  if (isR2Configured()) {
+    if (!isR2PhotoServingConfigured()) {
+      return res.status(503).json({ error: 'Photo storage public URL is not configured' });
+    }
+    const uploadUrl = await createPresignedUploadUrl(key, contentType);
+    const url = getPublicPhotoUrl(key);
+    return res.status(201).json({
+      key,
+      uploadUrl,
+      url,
+      contentType,
+      size,
+      expiresIn: UPLOAD_EXPIRES_IN,
+    });
+  }
+
+  const uploadToken = signLocalUploadToken(key, contentType, size, UPLOAD_EXPIRES_IN);
   const url = `/api/uploads/${key}`;
+  const uploadUrl = `${url}?token=${encodeURIComponent(uploadToken)}`;
 
   return res.status(201).json({
     key,
-    uploadUrl: url,
+    uploadUrl,
     url,
     contentType,
     size,
@@ -196,15 +246,40 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
   ) {
     return res.status(400).json({ error: 'Invalid photo metadata' });
   }
-  if (!store.getPin(pinId)) {
+  if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
+
+  if (isR2Configured()) {
+    if (!isR2PhotoServingConfigured()) {
+      return res.status(503).json({ error: 'Photo storage public URL is not configured' });
+    }
+    if (!(await objectExists(key))) {
+      return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
+    }
+    const url = getPublicPhotoUrl(key);
+    const { previousObjectKey } = await store.upsertStepPhoto({
+      pinId,
+      stepKey,
+      objectKey: key,
+      url,
+      contentType,
+      size,
+    });
+    if (previousObjectKey) {
+      await deleteR2Objects([previousObjectKey]);
+    }
+    return res.status(201).json({
+      photo: { key, url, contentType, size },
+    });
+  }
+
   if (!store.hasPhotoBlob(key)) {
     return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
   }
 
   const url = `/api/uploads/${key}`;
-  store.upsertStepPhoto({
+  await store.upsertStepPhoto({
     pinId,
     stepKey,
     objectKey: key,
@@ -224,21 +299,25 @@ export const deleteStepPhoto = async (req: Request, res: Response) => {
   if (!stepKey) {
     return res.status(400).json({ error: 'Invalid step key' });
   }
-  if (!store.getPin(pinId)) {
+  if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  store.deleteStepPhoto(pinId, stepKey);
+  const deletedKey = await store.deleteStepPhoto(pinId, stepKey);
+  if (deletedKey) {
+    await deleteR2Objects([deletedKey]);
+  }
   return res.status(204).send();
 };
 
 export const putUploadedPhoto = async (req: Request, res: Response) => {
+  if (isR2Configured()) {
+    return res.status(400).json({ error: 'Direct R2 presigned upload is required' });
+  }
+
   const key = `pins/${req.params.pinId}/${req.params.fileName}`;
   if (!OBJECT_KEY_PATTERN.test(key)) {
     return res.status(400).json({ error: 'Invalid object key' });
-  }
-  if (!store.getPin(req.params.pinId)) {
-    return res.status(404).json({ error: 'Pin not found' });
   }
 
   const contentType = req.get('content-type') || 'image/jpeg';
@@ -251,12 +330,27 @@ export const putUploadedPhoto = async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Invalid image payload' });
   }
 
+  const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+  if (!verifyLocalUploadToken(token, key, contentType, body.length)) {
+    return res.status(401).json({ error: 'Invalid or expired upload token' });
+  }
+
+  if (!(await store.getPin(req.params.pinId))) {
+    return res.status(404).json({ error: 'Pin not found' });
+  }
+
   store.putPhotoBlob(key, body, contentType);
   return res.status(200).json({ ok: true });
 };
 
 export const getUploadedPhoto = async (req: Request, res: Response) => {
   const key = `pins/${req.params.pinId}/${req.params.fileName}`;
+  if (!OBJECT_KEY_PATTERN.test(key)) {
+    return res.status(400).json({ error: 'Invalid object key' });
+  }
+  if (isR2PhotoServingConfigured()) {
+    return res.redirect(302, getPublicPhotoUrl(key));
+  }
   const blob = store.getPhotoBlob(key);
   if (!blob) {
     return res.status(404).json({ error: 'Photo not found' });

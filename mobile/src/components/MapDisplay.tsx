@@ -58,8 +58,6 @@ const formatAddress = (place?: Location.LocationGeocodedAddress) => {
 
 const ARRIVAL_RADIUS_METERS = 20;
 const ARRIVAL_EXIT_RADIUS_METERS = 40;
-// Pins further than this from the user are only shown when searched for.
-const PIN_VISIBILITY_RADIUS_METERS = 500;
 // Only parking lots within this distance of the user are marked.
 const PARKING_RADIUS_METERS = 1000;
 // Refetch parking when the user has moved this far.
@@ -90,6 +88,7 @@ type MapDisplayProps = {
   onPinsChanged?: () => Promise<void> | void;
   onInspectPin?: (pin: Pin) => void;
   inspectionActive?: boolean;
+  onViewportChange?: (bounds: Bounds) => void;
   onRequestAdd?: (input: { name: string; address?: string; notes?: string; latitude: number; longitude: number }) => Promise<void>;
 };
 
@@ -162,6 +161,7 @@ export const MapDisplay = ({
   onPinsChanged,
   onInspectPin,
   inspectionActive = false,
+  onViewportChange,
   onRequestAdd,
 }: MapDisplayProps) => {
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
@@ -198,10 +198,6 @@ export const MapDisplay = ({
   const userCoords: Coords | null = location
     ? { latitude: location.coords.latitude, longitude: location.coords.longitude }
     : null;
-  const isNearby = (pin: Pin) =>
-    userCoords != null &&
-    distanceMeters(userCoords, { latitude: pin.latitude, longitude: pin.longitude }) <=
-      PIN_VISIBILITY_RADIUS_METERS;
 
   // Re-filter against the latest position so lots always display within 1 km.
   const visibleParkingLots = userCoords
@@ -214,8 +210,7 @@ export const MapDisplay = ({
       )
     : [];
 
-  // Show a pin when it is within ~1 km of the user, when it matches the
-  // current search, or when it is the pin the user just selected.
+  // Show viewport pins fetched from server (or matching search / selected pin).
   const visiblePins = normalizedQuery
     ? pins.filter(
         (pin) =>
@@ -223,7 +218,7 @@ export const MapDisplay = ({
           (pin.address ?? '').toLowerCase().includes(normalizedQuery) ||
           pin.id === selectedPin?.id
       )
-    : pins.filter((pin) => isNearby(pin) || pin.id === selectedPin?.id);
+    : pins;
 
   const fetchParkingForViewport = useCallback(async () => {
     const currentLocation = locationRef.current;
@@ -295,6 +290,7 @@ export const MapDisplay = ({
     // Compass rotation reports a region too; ignore it when the box is the same.
     if (previous && sameRegion(previous, region)) return;
     scheduleParkingFetch();
+    onViewportChange?.(regionBounds(region));
   };
 
   const refreshPins = async () => {
@@ -647,7 +643,12 @@ export const MapDisplay = ({
         onRegionDidChange={(event) =>
           handleRegionChangeComplete(boundsToRegion(event.nativeEvent.bounds))
         }
-        onDidFinishLoadingMap={scheduleParkingFetch}
+        onDidFinishLoadingMap={() => {
+          scheduleParkingFetch();
+          if (viewportRef.current) {
+            onViewportChange?.(regionBounds(viewportRef.current));
+          }
+        }}
         compass={false}
         scaleBar
       >

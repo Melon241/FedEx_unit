@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, TextInput, FlatList, TouchableOpacity } from 'react-native';
 import { MapDisplay } from './src/components/MapDisplay';
 import { PinDetailScreen } from './src/screens/PinDetailScreen';
@@ -6,7 +6,7 @@ import { LoginScreen } from './src/screens/LoginScreen';
 import { AdminScreen } from './src/screens/AdminScreen';
 import { apiFetch } from './src/api/client';
 import { geocodeQuery, type GeocodeResult } from './src/api/geocode';
-import { listPins, type Pin } from './src/api/pins';
+import { listPinsPage, type Pin } from './src/api/pins';
 import {
   adminLogin,
   clearSession,
@@ -46,6 +46,7 @@ export default function App() {
   const [destinations, setDestinations] = useState<Building[]>([]);
   const [geocodeResults, setGeocodeResults] = useState<Building[]>([]);
   const [pins, setPins] = useState<Pin[]>([]);
+  const [searchedPins, setSearchedPins] = useState<Pin[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
   const [selectedDestination, setSelectedDestination] = useState<Building | null>(null);
@@ -60,6 +61,8 @@ export default function App() {
   const [adminLookupError, setAdminLookupError] = useState<string | null>(null);
   const [adminLookupResults, setAdminLookupResults] = useState<Building[]>([]);
   const pendingAreaFocus = useRef<string | null>(null);
+  const viewportBboxRef = useRef<{ south: number; west: number; north: number; east: number } | null>(null);
+  const viewportReqIdRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,24 +86,25 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
 
+  const loadAreas = useCallback(async () => {
+    if (!session) return;
+    try {
+      const res = await apiFetch('/api/areas');
+      const data = (await res.json()) as { areas?: Area[] };
+      const next = Array.isArray(data.areas) ? data.areas : [];
+      setAreas(next);
+      setSelectedAreaId((prev) =>
+        prev && next.some((a) => a.id === prev) ? prev : (next[0]?.id ?? null)
+      );
+    } catch (err) {
+      console.warn('Could not load areas', err);
+    }
+  }, [session]);
+
   useEffect(() => {
     if (!session) return;
-    let cancelled = false;
-    const loadAreas = async () => {
-      try {
-        const res = await apiFetch('/api/areas');
-        const data = (await res.json()) as { areas?: Area[] };
-        if (cancelled) return;
-        const next = Array.isArray(data.areas) ? data.areas : [];
-        setAreas(next);
-        setSelectedAreaId((prev) => prev ?? next[0]?.id ?? null);
-      } catch (err) {
-        console.warn('Could not load areas', err);
-      }
-    };
-    loadAreas();
-    return () => { cancelled = true; };
-  }, [session]);
+    void loadAreas();
+  }, [loadAreas, session]);
 
   useEffect(() => {
     if (!session) return;
@@ -110,7 +114,7 @@ export default function App() {
       const areaParam = selectedAreaId ? `&areaId=${encodeURIComponent(selectedAreaId)}` : '';
       const [destResult, pinResult] = await Promise.allSettled([
         apiFetch(`/api/search?query=${areaParam}`).then((res) => res.json()),
-        listPins(),
+        listPinsPage({ bbox: viewportBboxRef.current, limit: 250 }),
       ]);
       if (cancelled) return;
       if (destResult.status === 'fulfilled') {
@@ -127,7 +131,7 @@ export default function App() {
         console.warn('Could not load destinations', destResult.reason);
       }
       if (pinResult.status === 'fulfilled') {
-        setPins(Array.isArray(pinResult.value) ? pinResult.value : []);
+        setPins(pinResult.value.pins);
       } else {
         console.warn('Could not load pins', pinResult.reason);
       }
@@ -145,27 +149,55 @@ export default function App() {
     let cancelled = false;
     if (normalizedQuery.length < 2) {
       setGeocodeResults([]);
+      setSearchedPins([]);
       setLoadingPlaces(false);
       return;
     }
     setLoadingPlaces(true);
     const timer = setTimeout(() => {
-      geocodeQuery(normalizedQuery)
-        .then((results) => { if (!cancelled) setGeocodeResults(results.map(toBuilding)); })
-        .catch((err) => { if (!cancelled) { console.warn('Could not look up address', err); setGeocodeResults([]); } })
+      Promise.allSettled([
+        geocodeQuery(normalizedQuery),
+        listPinsPage({ query: normalizedQuery, limit: 50 }),
+      ])
+        .then(([geoRes, pinsRes]) => {
+          if (cancelled) return;
+          setGeocodeResults(geoRes.status === 'fulfilled' ? geoRes.value.map(toBuilding) : []);
+          setSearchedPins(pinsRes.status === 'fulfilled' ? pinsRes.value.pins : []);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            console.warn('Could not look up address', err);
+            setGeocodeResults([]);
+            setSearchedPins([]);
+          }
+        })
         .finally(() => { if (!cancelled) setLoadingPlaces(false); });
     }, 300);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [normalizedQuery, session]);
 
-  const refreshPins = async () => {
+  const refreshPins = useCallback(async () => {
     try {
-      const data = await listPins();
-      setPins(Array.isArray(data) ? data : []);
+      const page = await listPinsPage({ bbox: viewportBboxRef.current, limit: 250 });
+      setPins(page.pins);
     } catch (err) {
       console.warn('Could not refresh pins', err);
     }
-  };
+  }, []);
+
+  const handleViewportChange = useCallback(
+    (bounds: { south: number; west: number; north: number; east: number }) => {
+      viewportBboxRef.current = bounds;
+      if (!session) return;
+      const reqId = ++viewportReqIdRef.current;
+      void listPinsPage({ bbox: bounds, limit: 250 })
+        .then((page) => {
+          if (reqId === viewportReqIdRef.current) setPins(page.pins);
+        })
+        .catch(() => {});
+    },
+    [session]
+  );
 
   const handleAdminAddressQuery = async () => {
     const trimmed = adminAddressQuery.trim();
@@ -193,26 +225,32 @@ export default function App() {
     }
   };
 
-  const searchResults = useMemo(
-    () =>
-      normalizedQuery
-        ? [
-            ...geocodeResults,
-            ...destinations.filter(
-              (d) =>
-                d.name.toLowerCase().includes(normalizedQuery) ||
-                d.id.toLowerCase().includes(normalizedQuery) ||
-                (d.address ?? '').toLowerCase().includes(normalizedQuery)
-            ),
-            ...pins.filter(
-              (p) =>
-                p.name.toLowerCase().includes(normalizedQuery) ||
-                (p.address ?? '').toLowerCase().includes(normalizedQuery)
-            ),
-          ]
-        : [],
-    [destinations, geocodeResults, pins, normalizedQuery]
-  );
+  const mapPins = useMemo(() => {
+    const merged = new Map<string, Pin>();
+    for (const p of pins) merged.set(p.id, p);
+    for (const p of searchedPins) merged.set(p.id, p);
+    if (selectedPin) merged.set(selectedPin.id, selectedPin);
+    return Array.from(merged.values());
+  }, [pins, searchedPins, selectedPin]);
+
+  const searchResults = useMemo(() => {
+    if (!normalizedQuery) return [];
+    const pinSource = normalizedQuery.length >= 2 && searchedPins.length > 0 ? searchedPins : pins;
+    return [
+      ...geocodeResults,
+      ...destinations.filter(
+        (d) =>
+          d.name.toLowerCase().includes(normalizedQuery) ||
+          d.id.toLowerCase().includes(normalizedQuery) ||
+          (d.address ?? '').toLowerCase().includes(normalizedQuery)
+      ),
+      ...pinSource.filter(
+        (p) =>
+          p.name.toLowerCase().includes(normalizedQuery) ||
+          (p.address ?? '').toLowerCase().includes(normalizedQuery)
+      ),
+    ];
+  }, [destinations, geocodeResults, pins, searchedPins, normalizedQuery]);
 
   if (!authReady) {
     return <View style={styles.loading}><Text style={styles.loadingText}>Loading...</Text></View>;
@@ -236,7 +274,15 @@ export default function App() {
   }
 
   if (showAdmin && session.user.role === 'admin') {
-    return <AdminScreen onClose={() => { setShowAdmin(false); refreshPins(); }} />;
+    return (
+      <AdminScreen
+        onClose={() => {
+          setShowAdmin(false);
+          void refreshPins();
+          void loadAreas();
+        }}
+      />
+    );
   }
 
   const showResults = normalizedQuery.length > 0;
@@ -324,7 +370,7 @@ export default function App() {
             ) : null}
           </View>
         ) : null}
-        <View style={styles.areaRow}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.areaRow}>
           {areas.map((area) => {
             const active = area.id === selectedAreaId;
             return (
@@ -345,7 +391,7 @@ export default function App() {
               </TouchableOpacity>
             );
           })}
-        </View>
+        </ScrollView>
         <TextInput
           style={styles.input}
           placeholder="Search destination, address, or ZIP..."
@@ -406,7 +452,8 @@ export default function App() {
         destination={selectedDestination}
         selectedPin={selectedPin}
         query={searchQuery}
-        pins={pins}
+        pins={mapPins}
+        onViewportChange={handleViewportChange}
         onPinsChanged={refreshPins}
         onInspectPin={setInspectedPin}
         inspectionActive={!!inspectedPin}

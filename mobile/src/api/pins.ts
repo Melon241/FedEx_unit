@@ -19,6 +19,26 @@ export type PinInput = {
   longitude: number;
 };
 
+export type PinQueryOptions = {
+  bbox?: { south: number; west: number; north: number; east: number } | null;
+  lat?: number;
+  lng?: number;
+  radius?: number;
+  query?: string;
+  limit?: number;
+  offset?: number;
+  cursor?: string | null;
+};
+
+export type PaginatedPinsResponse = {
+  pins: Pin[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+};
+
 const PINS_PATH = '/api/pins';
 
 const readJson = async (res: FetchResult) => {
@@ -29,9 +49,40 @@ const readJson = async (res: FetchResult) => {
   return data;
 };
 
-export const listPins = async (): Promise<Pin[]> => {
-  const data = await readJson(await apiFetch(PINS_PATH));
-  return (data.pins as Pin[]) ?? [];
+export const listPinsPage = async (options?: PinQueryOptions): Promise<PaginatedPinsResponse> => {
+  const params = new URLSearchParams();
+  if (options?.bbox) {
+    const { south, west, north, east } = options.bbox;
+    params.set('bbox', `${south},${west},${north},${east}`);
+  }
+  if (options?.lat != null && options?.lng != null) {
+    params.set('lat', String(options.lat));
+    params.set('lng', String(options.lng));
+    if (options.radius != null) params.set('radius', String(options.radius));
+  }
+  if (options?.query && options.query.trim()) {
+    params.set('query', options.query.trim());
+  }
+  if (options?.limit != null) params.set('limit', String(options.limit));
+  if (options?.offset != null) params.set('offset', String(options.offset));
+  if (options?.cursor) params.set('cursor', options.cursor);
+
+  const qs = params.toString();
+  const data = await readJson(await apiFetch(`${PINS_PATH}${qs ? `?${qs}` : ''}`));
+  const pins = Array.isArray(data.pins) ? (data.pins as Pin[]) : [];
+  return {
+    pins,
+    total: typeof data.total === 'number' ? data.total : pins.length,
+    limit: typeof data.limit === 'number' ? data.limit : pins.length,
+    offset: typeof data.offset === 'number' ? data.offset : 0,
+    hasMore: Boolean(data.hasMore),
+    nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
+  };
+};
+
+export const listPins = async (options?: PinQueryOptions): Promise<Pin[]> => {
+  const result = await listPinsPage(options);
+  return result.pins;
 };
 
 export const createPin = async (input: PinInput): Promise<Pin> => {

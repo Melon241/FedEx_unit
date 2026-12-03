@@ -7,11 +7,14 @@ import helmet from 'helmet';
 import dotenv from 'dotenv';
 import rateLimit, { type Options } from 'express-rate-limit';
 import {
+  createArea,
+  deleteArea,
   detectArea,
   importDataset,
   deleteMockData,
   searchDestinations,
   listAreas,
+  updateArea,
 } from './backend/controllers/navigationController';
 import { listHouses } from './backend/controllers/houseController';
 import {
@@ -48,6 +51,8 @@ import {
   listLocationRequests,
   rejectLocationRequest,
 } from './backend/controllers/requestController';
+import { checkDatabaseHealth, closeDatabase, isDatabaseConfigured } from './backend/db';
+import { closeR2 } from './backend/services/r2';
 import { ensureSeeded } from './backend/store';
 import { asyncHandler } from './backend/utils/asyncHandler';
 import { requireAuth, requireRole } from './backend/utils/auth';
@@ -55,8 +60,19 @@ import { requireAuth, requireRole } from './backend/utils/auth';
 dotenv.config();
 
 const app = express();
-const PORT = Number(process.env.PORT ?? 3000);
-const HOST = process.env.HOST || '0.0.0.0';
+const rawPort =
+  process.env.NGINX_PORT && process.env.PORT === process.env.NGINX_PORT
+    ? (process.env.DEFAULT_APP_PORT ?? '3000')
+    : (process.env.PORT ?? '3000');
+const PORT = Number(rawPort);
+const rawHost = process.env.HOST?.trim();
+const HOST =
+  !rawHost ||
+  /^host$/i.test(rawHost) ||
+  rawHost.includes('<') ||
+  rawHost.includes('[')
+    ? '0.0.0.0'
+    : rawHost;
 const isProd = process.env.NODE_ENV === 'production';
 
 if (!Number.isInteger(PORT) || PORT <= 0) {
@@ -139,9 +155,18 @@ const start = async () => {
     app.use(cors());
   }
 
-  app.get('/api/health', (_req, res) => {
-    res.status(200).json({ status: 'ok' });
-  });
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req, res) => {
+      if (isDatabaseConfigured()) {
+        const healthy = await checkDatabaseHealth();
+        if (!healthy) {
+          return res.status(503).json({ status: 'degraded' });
+        }
+      }
+      return res.status(200).json({ status: 'ok' });
+    })
+  );
 
   app.put(
     '/api/uploads/pins/:pinId/:fileName',
@@ -197,10 +222,13 @@ const start = async () => {
   app.get('/api/auth/driver/suggestions', asyncHandler(driverSuggestions));
   app.get('/api/auth/me', requireAuth, asyncHandler(me));
 
-  app.post('/api/detect-area', detectArea);
-  app.get('/api/areas', listAreas);
+  app.post('/api/detect-area', asyncHandler(detectArea));
+  app.get('/api/areas', asyncHandler(listAreas));
+  app.post('/api/areas', requireRole('admin'), asyncHandler(createArea));
+  app.put('/api/areas/:id', requireRole('admin'), asyncHandler(updateArea));
+  app.delete('/api/areas/:id', requireRole('admin'), asyncHandler(deleteArea));
   app.get('/api/houses', asyncHandler(listHouses));
-  app.get('/api/search', searchDestinations);
+  app.get('/api/search', asyncHandler(searchDestinations));
   app.get('/api/geocode', asyncHandler(geocodeLocation));
   app.get('/api/reverse-geocode', asyncHandler(reverseGeocodeLocation));
   app.get('/api/parking', asyncHandler(searchParking));
@@ -223,7 +251,7 @@ const start = async () => {
   app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
 
   app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
-  app.post('/api/admin/import', requireRole('admin'), importDataset);
+  app.post('/api/admin/import', requireRole('admin'), asyncHandler(importDataset));
   app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
 
   app.use('/api', (_req, res) => {
@@ -275,14 +303,23 @@ const start = async () => {
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on http://${HOST}:${PORT}`);
   });
+  server.on('error', (error: unknown) => {
+    console.error('Server listen error', error);
+    process.exitCode = 1;
+  });
 
   const shutdown = (signal: string) => {
     console.log(JSON.stringify({ event: 'shutdown', signal }));
     const forceExit = setTimeout(() => process.exit(1), 10000);
     forceExit.unref();
-    server.close(() => {
-      clearTimeout(forceExit);
-      process.exit(0);
+    server.close(async () => {
+      try {
+        await closeDatabase();
+        closeR2();
+      } finally {
+        clearTimeout(forceExit);
+        process.exit(0);
+      }
     });
   };
 
