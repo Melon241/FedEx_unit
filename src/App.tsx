@@ -290,22 +290,20 @@ export default function App() {
             {session.user.role === 'driver' ? `Driver: ${session.user.name}` : ''}
           </div>
           <div className="top-actions">
+            <button
+              type="button"
+              className={`small-btn ${showAddressLookup ? 'small-btn-active' : ''}`}
+              onClick={() => {
+                setShowAddressLookup((prev) => !prev);
+                setAdminLookupError(null);
+              }}
+            >
+              Find Address
+            </button>
             {session.user.role === 'admin' ? (
-              <>
-                <button
-                  type="button"
-                  className={`small-btn ${showAddressLookup ? 'small-btn-active' : ''}`}
-                  onClick={() => {
-                    setShowAddressLookup((prev) => !prev);
-                    setAdminLookupError(null);
-                  }}
-                >
-                  Find Address
-                </button>
-                <button type="button" className="small-btn" onClick={() => setShowAdmin(true)}>
-                  Manage
-                </button>
-              </>
+              <button type="button" className="small-btn" onClick={() => setShowAdmin(true)}>
+                Manage
+              </button>
             ) : null}
             <button
               type="button"
@@ -322,7 +320,7 @@ export default function App() {
           </div>
         </div>
 
-        {session.user.role === 'admin' && showAddressLookup ? (
+        {showAddressLookup ? (
           <div className="admin-address-panel">
             <form className="admin-address-form" onSubmit={(e) => void handleAdminAddressQuery(e)}>
               <input

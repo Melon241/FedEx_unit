@@ -249,23 +249,21 @@ export default function App() {
             {session.user.role === 'driver' ? `Driver: ${session.user.name}` : ''}
           </Text>
           <View style={styles.topActions}>
+            <Pressable
+              style={[styles.smallBtn, showAddressLookup && styles.smallBtnActive]}
+              onPress={() => {
+                setShowAddressLookup((prev) => !prev);
+                setAdminLookupError(null);
+              }}
+            >
+              <Text style={[styles.smallBtnText, showAddressLookup && styles.smallBtnTextActive]}>
+                Find Address
+              </Text>
+            </Pressable>
             {session.user.role === 'admin' ? (
-              <>
-                <Pressable
-                  style={[styles.smallBtn, showAddressLookup && styles.smallBtnActive]}
-                  onPress={() => {
-                    setShowAddressLookup((prev) => !prev);
-                    setAdminLookupError(null);
-                  }}
-                >
-                  <Text style={[styles.smallBtnText, showAddressLookup && styles.smallBtnTextActive]}>
-                    Find Address
-                  </Text>
-                </Pressable>
-                <Pressable style={styles.smallBtn} onPress={() => setShowAdmin(true)}>
-                  <Text style={styles.smallBtnText}>Manage</Text>
-                </Pressable>
-              </>
+              <Pressable style={styles.smallBtn} onPress={() => setShowAdmin(true)}>
+                <Text style={styles.smallBtnText}>Manage</Text>
+              </Pressable>
             ) : null}
             <Pressable
               style={styles.smallBtn}
@@ -280,7 +278,7 @@ export default function App() {
             </Pressable>
           </View>
         </View>
-        {session.user.role === 'admin' && showAddressLookup ? (
+        {showAddressLookup ? (
           <View style={styles.adminAddressPanel}>
             <View style={styles.adminAddressForm}>
               <TextInput
