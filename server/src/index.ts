@@ -42,8 +42,15 @@ import {
 import { prisma } from './database/prisma';
 import { closeR2 } from './services/r2';
 import { asyncHandler } from './utils/asyncHandler';
-import { requireAuth, requireRole } from './utils/auth';
-import { closeRateLimitStore, createRateLimitStore } from './utils/rateLimitStore';
+import { assertAuthConfig, requireAuth, requireRole } from './utils/auth';
+import {
+  checkOpenFreeMapAvailability,
+  getGeoMetricsSnapshot,
+  recordOpenFreeMapClientReport,
+} from './utils/geoMetrics';
+import { logError, logInfo, logWarn, requestLoggerMiddleware } from './utils/logger';
+import { checkRedisHealth, closeRateLimitStore, createRateLimitStore } from './utils/rateLimitStore';
+import { readBoundedString } from './utils/validation';
 
 dotenv.config();
 
@@ -92,30 +99,27 @@ const parseTrustProxy = (value?: string): boolean | number | string[] | undefine
 };
 
 const rateLimitHandler: Options['handler'] = (req, res, _next, options) => {
-  console.warn(
-    JSON.stringify({
-      event: 'rate_limit_exceeded',
-      method: req.method,
-      path: req.path,
-    })
-  );
+  logWarn('rate_limit_exceeded', {
+    method: req.method,
+    path: req.path,
+  });
   res.status(options.statusCode).json({ error: 'Too many requests' });
 };
 
 const start = async () => {
+  assertAuthConfig();
+
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 
   await ensureZipAreasSeeded().catch((error: unknown) => {
-    console.warn(
-      JSON.stringify({
-        event: 'zip_seed_skipped',
-        message: error instanceof Error ? error.message : 'Unknown error',
-      })
-    );
+    logWarn('zip_seed_skipped', {
+      message: error instanceof Error ? error.message : 'Unknown error',
+    });
   });
 
   app.disable('x-powered-by');
+  app.use(requestLoggerMiddleware());
 
   app.use(
     helmet({
@@ -149,18 +153,45 @@ const start = async () => {
     })
   );
 
-  app.get('/api/health', async (_req, res) => {
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-      return res.status(200).json({ status: 'ok', database: 'connected' });
-    } catch {
-      return res.status(503).json({ status: 'error', database: 'unavailable' });
-    }
+  app.get('/api/health', (_req, res) => {
+    return res.status(200).json({
+      status: 'ok',
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
+
+  app.get(
+    '/api/ready',
+    asyncHandler(async (_req, res) => {
+      const dbStart = Date.now();
+      let dbStatus: { status: 'connected' | 'unavailable'; latencyMs: number };
+      try {
+        await prisma.$queryRaw`SELECT 1`;
+        dbStatus = { status: 'connected', latencyMs: Date.now() - dbStart };
+      } catch {
+        dbStatus = { status: 'unavailable', latencyMs: Date.now() - dbStart };
+      }
+
+      const redisStatus = await checkRedisHealth();
+      const ready =
+        dbStatus.status === 'connected' &&
+        (!redisStatus.configured || redisStatus.status === 'connected');
+
+      return res.status(ready ? 200 : 503).json({
+        status: ready ? 'ok' : 'degraded',
+        checks: {
+          database: dbStatus,
+          redis: redisStatus,
+        },
+      });
+    })
+  );
 
   app.use('/api', (req, res, next) => {
     if (
       req.path === '/health' ||
+      req.path === '/ready' ||
       req.path === '/auth/admin/login' ||
       req.path === '/auth/driver' ||
       req.path === '/auth/driver/suggestions'
@@ -171,7 +202,7 @@ const start = async () => {
     if (apiToken) {
       const shared = req.get('x-api-token') ?? '';
       if (!shared || !tokenMatches(shared.trim())) {
-        console.warn(JSON.stringify({ event: 'unauthorized_request', method: req.method, path: req.path }));
+        logWarn('unauthorized_request', { method: req.method, path: req.path });
         return res.status(401).json({ error: 'Unauthorized' });
       }
     }
@@ -297,7 +328,24 @@ const start = async () => {
   app.post('/api/requests/:id/approve', requireRole('admin'), asyncHandler(approveLocationRequest));
   app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
 
+  app.post('/api/geo/tile-status', (req, res) => {
+    if (typeof req.body?.ok !== 'boolean') {
+      return res.status(400).json({ error: 'ok boolean is required' });
+    }
+    const detail = readBoundedString(req.body?.detail, 240);
+    recordOpenFreeMapClientReport(req.body.ok, detail.ok ? (detail.value ?? undefined) : undefined);
+    return res.status(204).send();
+  });
+
   app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
+  app.get(
+    '/api/admin/geo-metrics',
+    requireRole('admin'),
+    asyncHandler(async (req, res) => {
+      await checkOpenFreeMapAvailability(req.query.probe === 'true');
+      return res.status(200).json(getGeoMetricsSnapshot());
+    })
+  );
   app.post('/api/admin/import', requireRole('admin'), asyncHandler(importDataset));
   app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
 
@@ -308,27 +356,25 @@ const start = async () => {
         ? candidate.status
         : 500;
 
-    console.warn(
-      JSON.stringify({
-        event: 'request_error',
-        method: req.method,
-        path: req.path,
-        status,
-        message: err instanceof Error ? err.message : 'Unknown error',
-      })
-    );
+    logWarn('request_error', {
+      method: req.method,
+      path: req.path,
+      status,
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
 
     if (status === 400) return res.status(400).json({ error: 'Malformed request body' });
     if (status === 413) return res.status(413).json({ error: 'Request entity too large' });
     return res.status(500).json({ error: 'Internal server error' });
   });
 
-  const server = app.listen(PORT, HOST, () =>
-    console.log(`Server running on http://${HOST}:${PORT}`)
-  );
+  const server = app.listen(PORT, HOST, () => {
+    logInfo('server_started', { host: HOST, port: PORT });
+    void checkOpenFreeMapAvailability().catch(() => undefined);
+  });
 
   const shutdown = (signal: string) => {
-    console.log(JSON.stringify({ event: 'shutdown', signal }));
+    logInfo('shutdown', { signal });
     const forceExit = setTimeout(() => process.exit(1), 10000);
     forceExit.unref();
 
@@ -340,7 +386,9 @@ const start = async () => {
         clearTimeout(forceExit);
         process.exit(0);
       } catch (error) {
-        console.error('Failed to shut down cleanly', error);
+        logError('shutdown_failed', {
+          message: error instanceof Error ? error.message : 'Unknown error',
+        });
         process.exit(1);
       }
     });

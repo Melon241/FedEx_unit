@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { getCachedGeocode, setCachedGeocode } from '../utils/geocodeCache';
+import { recordPhotonMetric } from '../utils/geoMetrics';
 import { nominatimReverse, nominatimSearch } from '../utils/nominatim';
 import { parseDecimal, readBoundedString } from '../utils/validation';
 
@@ -96,20 +97,33 @@ const fallbackPhotonSearch = async (
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PHOTON_TIMEOUT_MS);
+  const start = Date.now();
   try {
     const response = await fetch(`${PHOTON_URL}?${params.toString()}`, {
       signal: controller.signal,
       headers: { 'user-agent': 'GPS-Unit-Finder/1.0' },
     });
-    if (!response.ok) return null;
+    const latencyMs = Date.now() - start;
+    if (!response.ok) {
+      recordPhotonMetric('search', false, latencyMs, response.status, `HTTP ${response.status}`);
+      return null;
+    }
     const data = (await response.json()) as PhotonResponse;
+    recordPhotonMetric('search', true, latencyMs, response.status);
     return Array.isArray(data.features)
       ? data.features
           .map(buildPhotonResult)
           .filter((result): result is GeocodeResult => result != null)
           .slice(0, RESULT_LIMIT)
       : [];
-  } catch {
+  } catch (err) {
+    recordPhotonMetric(
+      'search',
+      false,
+      Date.now() - start,
+      null,
+      err instanceof Error ? err.message : 'Network error'
+    );
     return null;
   } finally {
     clearTimeout(timer);
@@ -122,6 +136,7 @@ const fallbackPhotonReverse = async (
 ): Promise<ReverseCacheValue | null> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PHOTON_TIMEOUT_MS);
+  const start = Date.now();
   try {
     const response = await fetch(
       `${PHOTON_REVERSE_URL}?lat=${latitude}&lon=${longitude}&lang=en`,
@@ -130,8 +145,13 @@ const fallbackPhotonReverse = async (
         headers: { 'user-agent': 'GPS-Unit-Finder/1.0' },
       }
     );
-    if (!response.ok) return null;
+    const latencyMs = Date.now() - start;
+    if (!response.ok) {
+      recordPhotonMetric('reverse', false, latencyMs, response.status, `HTTP ${response.status}`);
+      return null;
+    }
     const data = (await response.json()) as PhotonResponse;
+    recordPhotonMetric('reverse', true, latencyMs, response.status);
     const props = data.features?.[0]?.properties;
     if (!props) return { name: '', address: '' };
 
@@ -145,7 +165,14 @@ const fallbackPhotonReverse = async (
       name: asText(props.name) || street || city || 'Pinned location',
       address,
     };
-  } catch {
+  } catch (err) {
+    recordPhotonMetric(
+      'reverse',
+      false,
+      Date.now() - start,
+      null,
+      err instanceof Error ? err.message : 'Network error'
+    );
     return null;
   } finally {
     clearTimeout(timer);

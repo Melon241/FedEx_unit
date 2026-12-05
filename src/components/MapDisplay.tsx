@@ -4,6 +4,7 @@ import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
+import { apiFetch } from '../api/client';
 import { createPin, deletePin, updatePin, type Pin } from '../api/pins';
 import { createDeleteRequest } from '../api/requests';
 import { listNearbyParking, type ParkingLot } from '../api/parking';
@@ -360,7 +361,42 @@ export const MapDisplay = ({
     );
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
+    let reportedStyleLoad = false;
+    let lastTileErrorAt = 0;
+
+    const reportTileStatus = (ok: boolean, detail?: string) => {
+      void apiFetch('/api/geo/tile-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ok, detail }),
+      }).catch(() => undefined);
+    };
+
+    map.on('error', (event) => {
+      const now = Date.now();
+      if (now - lastTileErrorAt < 60_000) return;
+      const errMsg =
+        event?.error instanceof Error
+          ? event.error.message
+          : typeof event?.error === 'string'
+            ? event.error
+            : 'Map tile/style error';
+      if (
+        errMsg.toLowerCase().includes('openfreemap') ||
+        errMsg.toLowerCase().includes('tile') ||
+        errMsg.toLowerCase().includes('style') ||
+        errMsg.toLowerCase().includes('fetch')
+      ) {
+        lastTileErrorAt = now;
+        reportTileStatus(false, errMsg.slice(0, 200));
+      }
+    });
+
     map.on('style.load', () => {
+      if (!reportedStyleLoad) {
+        reportedStyleLoad = true;
+        reportTileStatus(true);
+      }
       const style = map.getStyle();
       for (const layer of style?.layers ?? []) {
         if (layer.type === 'fill-extrusion') {

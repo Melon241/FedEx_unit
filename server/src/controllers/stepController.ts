@@ -5,11 +5,13 @@ import {
   createPresignedUploadUrl,
   deleteObject,
   getPublicPhotoUrl,
+  inspectUploadedObject,
   isR2Configured,
   isR2PhotoServingConfigured,
-  objectExists,
   UPLOAD_EXPIRES_IN,
 } from '../services/r2';
+import { validateImageMagicBytes } from '../utils/imageValidation';
+import { logWarn } from '../utils/logger';
 import { readBoundedString } from '../utils/validation';
 
 const MAX_STEP_ENTRIES = 100;
@@ -111,13 +113,10 @@ const deletePhotoObjects = async (keys: string[]): Promise<void> => {
       try {
         await deleteObject(key);
       } catch (error) {
-        console.warn(
-          JSON.stringify({
-            event: 'r2_delete_failed',
-            key,
-            message: error instanceof Error ? error.message : 'Unknown error',
-          })
-        );
+        logWarn('r2_delete_failed', {
+          key,
+          message: error instanceof Error ? error.message : 'Unknown error',
+        });
       }
     })
   );
@@ -243,7 +242,7 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   }
 
   const key = buildPhotoKey(pinId, stepKey, extension);
-  const uploadUrl = await createPresignedUploadUrl(key, contentType);
+  const uploadUrl = await createPresignedUploadUrl(key, contentType, size);
 
   return res.status(201).json({
     key,
@@ -271,8 +270,40 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
   if (!isR2Configured()) {
     return res.status(503).json({ error: 'Photo storage is not configured' });
   }
-  if (!(await objectExists(key))) {
+
+  const inspection = await inspectUploadedObject(key);
+  if (!inspection.exists) {
     return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
+  }
+
+  if (
+    inspection.contentLength == null ||
+    inspection.contentLength <= 0 ||
+    inspection.contentLength > MAX_PHOTO_BYTES ||
+    inspection.contentLength !== size
+  ) {
+    logWarn('r2_upload_size_mismatch', {
+      key,
+      expectedSize: size,
+      actualSize: inspection.contentLength ?? null,
+    });
+    await deletePhotoObjects([key]);
+    return res.status(400).json({ error: 'Uploaded photo size does not match metadata' });
+  }
+
+  const magicCheck = validateImageMagicBytes(
+    inspection.headerBytes ?? new Uint8Array(0),
+    contentType
+  );
+  if (!magicCheck.ok) {
+    logWarn('r2_upload_invalid_image', {
+      key,
+      declaredType: contentType,
+      detectedType: magicCheck.detectedType,
+      reason: magicCheck.reason,
+    });
+    await deletePhotoObjects([key]);
+    return res.status(400).json({ error: 'Invalid or corrupted image file' });
   }
 
   const previous = await prisma.stepPhoto.findUnique({ where: { pinId_stepKey: { pinId, stepKey } } });

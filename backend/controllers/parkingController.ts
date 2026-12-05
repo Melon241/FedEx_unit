@@ -1,5 +1,12 @@
 import { Request, Response } from 'express';
 import { distanceMeters, type Coords } from '../utils/geo';
+import {
+  recordOverpassMirrorAttempt,
+  recordOverpassRequestMetric,
+  recordParkingCacheHit,
+  recordParkingCacheMiss,
+  recordPhotonMetric,
+} from '../utils/geoMetrics';
 import { parseDecimal, readBoundedString } from '../utils/validation';
 
 type ParkingLotGeometry = {
@@ -210,6 +217,7 @@ const fetchFromOverpass = async (bounds: Bounds): Promise<ParkingLotGeometry[] |
   const query = `[out:json][timeout:15];nwr["amenity"="parking"](${bounds.south},${bounds.west},${bounds.north},${bounds.east});out center ${MAX_RESULTS};`;
 
   const controllers: AbortController[] = [];
+  const start = Date.now();
 
   const attempt = async (endpoint: string): Promise<ParkingLotGeometry[]> => {
     const controller = new AbortController();
@@ -229,28 +237,47 @@ const fetchFromOverpass = async (bounds: Bounds): Promise<ParkingLotGeometry[] |
       });
 
       if (!res.ok) {
+        recordOverpassMirrorAttempt(endpoint, false);
         throw new Error(`Overpass ${endpoint} returned ${res.status}`);
       }
 
       const data = (await res.json()) as { elements?: OverpassElement[] };
       if (!Array.isArray(data.elements)) {
+        recordOverpassMirrorAttempt(endpoint, false);
         throw new Error(`Overpass ${endpoint} returned an unexpected payload`);
       }
 
+      recordOverpassMirrorAttempt(endpoint, true);
       return dedupe(
         data.elements
           .slice(0, MAX_UPSTREAM_ELEMENTS)
           .flatMap((element, index) => elementToGeometry(element, index))
       );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        recordOverpassMirrorAttempt(endpoint, false);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
   };
 
   try {
-    return await firstSuccess(OVERPASS_ENDPOINTS.map(attempt));
+    const result = await firstSuccess(OVERPASS_ENDPOINTS.map(attempt));
+    const latencyMs = Date.now() - start;
+    recordOverpassRequestMetric(
+      result !== null,
+      latencyMs,
+      result === null ? 'All Overpass mirrors failed' : undefined
+    );
+    return result;
   } catch (err) {
-    console.warn('Overpass parking lookup failed', err);
+    recordOverpassRequestMetric(
+      false,
+      Date.now() - start,
+      err instanceof Error ? err.message : 'Overpass parking lookup failed'
+    );
     return null;
   } finally {
     for (const controller of controllers) controller.abort();
@@ -262,6 +289,7 @@ const fetchFromPhoton = async (bounds: Bounds): Promise<ParkingLotGeometry[] | n
     .map((value) => value.toFixed(6))
     .join(',');
 
+  const start = Date.now();
   try {
     const res = await fetchWithTimeout(
       `${PHOTON_URL}?q=parking&bbox=${bbox}&osm_tag=amenity:parking&limit=${MAX_RESULTS}`,
@@ -274,11 +302,19 @@ const fetchFromPhoton = async (bounds: Bounds): Promise<ParkingLotGeometry[] | n
       PHOTON_TIMEOUT_MS
     );
 
-    if (!res.ok) return null;
+    const latencyMs = Date.now() - start;
+    if (!res.ok) {
+      recordPhotonMetric('parking', false, latencyMs, res.status, `HTTP ${res.status}`);
+      return null;
+    }
 
     const data = (await res.json()) as { features?: PhotonFeature[] };
-    if (!Array.isArray(data.features)) return null;
+    if (!Array.isArray(data.features)) {
+      recordPhotonMetric('parking', false, latencyMs, res.status, 'Invalid response shape');
+      return null;
+    }
 
+    recordPhotonMetric('parking', true, latencyMs, res.status);
     return dedupe(
       data.features.slice(0, MAX_UPSTREAM_ELEMENTS).flatMap((feature, index): ParkingLotGeometry[] => {
         const coordinates = feature.geometry?.coordinates;
@@ -298,7 +334,13 @@ const fetchFromPhoton = async (bounds: Bounds): Promise<ParkingLotGeometry[] | n
       })
     );
   } catch (err) {
-    console.warn('Photon parking lookup failed', err);
+    recordPhotonMetric(
+      'parking',
+      false,
+      Date.now() - start,
+      null,
+      err instanceof Error ? err.message : 'Photon parking lookup failed'
+    );
     return null;
   }
 };
@@ -352,8 +394,10 @@ export const searchParking = async (req: Request, res: Response) => {
   let geometryLots: ParkingLotGeometry[];
 
   if (cached && cached.expiresAt > Date.now()) {
+    recordParkingCacheHit();
     geometryLots = cached.parkingLots;
   } else {
+    recordParkingCacheMiss();
     const overpassLots = await fetchFromOverpass(queryBounds);
 
     if (overpassLots != null) {

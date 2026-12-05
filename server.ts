@@ -55,7 +55,14 @@ import { checkDatabaseHealth, closeDatabase, isDatabaseConfigured } from './back
 import { closeR2 } from './backend/services/r2';
 import { ensureSeeded } from './backend/store';
 import { asyncHandler } from './backend/utils/asyncHandler';
-import { requireAuth, requireRole } from './backend/utils/auth';
+import { assertAuthConfig, requireAuth, requireRole } from './backend/utils/auth';
+import {
+  checkOpenFreeMapAvailability,
+  getGeoMetricsSnapshot,
+  recordOpenFreeMapClientReport,
+} from './backend/utils/geoMetrics';
+import { logError, logInfo, logWarn, requestLoggerMiddleware } from './backend/utils/logger';
+import { readBoundedString } from './backend/utils/validation';
 
 dotenv.config();
 
@@ -109,23 +116,31 @@ const parseTrustProxy = (value?: string): boolean | number | string[] | undefine
 };
 
 const rateLimitHandler: Options['handler'] = (req, res, _next, options) => {
-  console.warn(
-    JSON.stringify({
-      event: 'rate_limit_exceeded',
-      method: req.method,
-      path: req.path,
-    })
-  );
+  logWarn('rate_limit_exceeded', {
+    method: req.method,
+    path: req.path,
+  });
   res.status(options.statusCode).json({ error: 'Too many requests' });
 };
 
 const start = async () => {
   await ensureSeeded();
+  assertAuthConfig();
 
   const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
   app.set('trust proxy', trustProxy ?? 1);
 
   app.disable('x-powered-by');
+
+  app.use(
+    requestLoggerMiddleware({
+      skipPaths: (p) =>
+        !isProd &&
+        (p.startsWith('/@') ||
+          p.startsWith('/node_modules/') ||
+          p.startsWith('/src/')),
+    })
+  );
 
   app.use(
     helmet({
@@ -155,16 +170,43 @@ const start = async () => {
     app.use(cors());
   }
 
+  app.get('/api/health', (_req, res) => {
+    return res.status(200).json({
+      status: 'ok',
+      uptimeSeconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.get(
-    '/api/health',
+    '/api/ready',
     asyncHandler(async (_req, res) => {
+      const dbStart = Date.now();
+      let dbCheck: { status: 'connected' | 'memory' | 'unavailable'; latencyMs?: number };
       if (isDatabaseConfigured()) {
         const healthy = await checkDatabaseHealth();
-        if (!healthy) {
-          return res.status(503).json({ status: 'degraded' });
-        }
+        dbCheck = {
+          status: healthy ? 'connected' : 'unavailable',
+          latencyMs: Date.now() - dbStart,
+        };
+      } else {
+        dbCheck = { status: 'memory' };
       }
-      return res.status(200).json({ status: 'ok' });
+
+      const redisConfigured = Boolean(process.env.REDIS_URL?.trim());
+      const redisCheck = {
+        configured: redisConfigured,
+        status: redisConfigured ? 'not_checked_in_preview' : 'not_configured',
+      };
+
+      const ready = dbCheck.status !== 'unavailable';
+      return res.status(ready ? 200 : 503).json({
+        status: ready ? 'ok' : 'degraded',
+        checks: {
+          database: dbCheck,
+          redis: redisCheck,
+        },
+      });
     })
   );
 
@@ -178,6 +220,7 @@ const start = async () => {
   app.use('/api', (req, res, next) => {
     if (
       req.path === '/health' ||
+      req.path === '/ready' ||
       req.path === '/auth/admin/login' ||
       req.path === '/auth/driver' ||
       req.path === '/auth/driver/suggestions' ||
@@ -189,9 +232,7 @@ const start = async () => {
     if (apiToken && req.get('x-api-token') !== undefined) {
       const shared = req.get('x-api-token') ?? '';
       if (!shared || !tokenMatches(shared.trim())) {
-        console.warn(
-          JSON.stringify({ event: 'unauthorized_request', method: req.method, path: req.path })
-        );
+        logWarn('unauthorized_request', { method: req.method, path: req.path });
         return res.status(401).json({ error: 'Unauthorized' });
       }
     }
@@ -250,7 +291,24 @@ const start = async () => {
   app.post('/api/requests/:id/approve', requireRole('admin'), asyncHandler(approveLocationRequest));
   app.post('/api/requests/:id/reject', requireRole('admin'), asyncHandler(rejectLocationRequest));
 
+  app.post('/api/geo/tile-status', (req, res) => {
+    if (typeof req.body?.ok !== 'boolean') {
+      return res.status(400).json({ error: 'ok boolean is required' });
+    }
+    const detail = readBoundedString(req.body?.detail, 240);
+    recordOpenFreeMapClientReport(req.body.ok, detail.ok ? (detail.value ?? undefined) : undefined);
+    return res.status(204).send();
+  });
+
   app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
+  app.get(
+    '/api/admin/geo-metrics',
+    requireRole('admin'),
+    asyncHandler(async (req, res) => {
+      await checkOpenFreeMapAvailability(req.query.probe === 'true');
+      return res.status(200).json(getGeoMetricsSnapshot());
+    })
+  );
   app.post('/api/admin/import', requireRole('admin'), asyncHandler(importDataset));
   app.delete('/api/admin/data', requireRole('admin'), deleteMockData);
 
@@ -265,15 +323,12 @@ const start = async () => {
         ? candidate.status
         : 500;
 
-    console.warn(
-      JSON.stringify({
-        event: 'request_error',
-        method: req.method,
-        path: req.path,
-        status,
-        message: err instanceof Error ? err.message : 'Unknown error',
-      })
-    );
+    logWarn('request_error', {
+      method: req.method,
+      path: req.path,
+      status,
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
 
     if (status === 400) return res.status(400).json({ error: 'Malformed request body' });
     if (status === 413) return res.status(413).json({ error: 'Request entity too large' });
@@ -301,15 +356,18 @@ const start = async () => {
   }
 
   const server = app.listen(PORT, HOST, () => {
-    console.log(`Server running on http://${HOST}:${PORT}`);
+    logInfo('server_started', { host: HOST, port: PORT });
+    void checkOpenFreeMapAvailability().catch(() => undefined);
   });
   server.on('error', (error: unknown) => {
-    console.error('Server listen error', error);
+    logError('server_listen_error', {
+      message: error instanceof Error ? error.message : 'Unknown error',
+    });
     process.exitCode = 1;
   });
 
   const shutdown = (signal: string) => {
-    console.log(JSON.stringify({ event: 'shutdown', signal }));
+    logInfo('shutdown', { signal });
     const forceExit = setTimeout(() => process.exit(1), 10000);
     forceExit.unref();
     server.close(async () => {

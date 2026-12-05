@@ -1,3 +1,4 @@
+import { recordNominatimMetric } from './geoMetrics';
 import { parseDecimal } from './validation';
 
 export type NominatimAddress = {
@@ -206,15 +207,31 @@ export const nominatimSearch = async (
     params.set('viewbox', `${west},${north},${east},${south}`);
   }
 
+  const start = Date.now();
   try {
     const res = await scheduleNominatimFetch(`${NOMINATIM_BASE_URL}/search?${params.toString()}`);
-    if (!res.ok) return null;
+    const latencyMs = Date.now() - start;
+    if (!res.ok) {
+      recordNominatimMetric('search', false, latencyMs, res.status, `HTTP ${res.status}`);
+      return null;
+    }
     const data = (await res.json()) as unknown;
-    if (!Array.isArray(data)) return null;
+    if (!Array.isArray(data)) {
+      recordNominatimMetric('search', false, latencyMs, res.status, 'Invalid response shape');
+      return null;
+    }
+    recordNominatimMetric('search', true, latencyMs, res.status);
     return data
       .map((item) => parsePlace(item as NominatimPlace))
       .filter((item): item is NominatimSearchItem => item != null);
-  } catch {
+  } catch (err) {
+    recordNominatimMetric(
+      'search',
+      false,
+      Date.now() - start,
+      null,
+      err instanceof Error ? err.message : 'Network error'
+    );
     return null;
   }
 };
@@ -232,11 +249,20 @@ export const nominatimReverse = async (
     'accept-language': 'en',
   });
 
+  const start = Date.now();
   try {
     const res = await scheduleNominatimFetch(`${NOMINATIM_BASE_URL}/reverse?${params.toString()}`);
-    if (!res.ok) return null;
+    const latencyMs = Date.now() - start;
+    if (!res.ok) {
+      recordNominatimMetric('reverse', false, latencyMs, res.status, `HTTP ${res.status}`);
+      return null;
+    }
     const data = (await res.json()) as NominatimPlace;
-    if (!data || data.error) return null;
+    if (!data || data.error) {
+      recordNominatimMetric('reverse', !data?.error, latencyMs, res.status, data?.error);
+      return null;
+    }
+    recordNominatimMetric('reverse', true, latencyMs, res.status);
 
     const addr = data.address ?? {};
     const housenumber = asText(addr.house_number);
@@ -276,7 +302,14 @@ export const nominatimReverse = async (
       zip,
       city,
     };
-  } catch {
+  } catch (err) {
+    recordNominatimMetric(
+      'reverse',
+      false,
+      Date.now() - start,
+      null,
+      err instanceof Error ? err.message : 'Network error'
+    );
     return null;
   }
 };

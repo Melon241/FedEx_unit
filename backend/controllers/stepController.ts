@@ -4,12 +4,14 @@ import {
   createPresignedUploadUrl,
   deleteObject,
   getPublicPhotoUrl,
+  inspectUploadedObject,
   isR2Configured,
   isR2PhotoServingConfigured,
-  objectExists,
   UPLOAD_EXPIRES_IN,
 } from '../services/r2';
 import { store } from '../store';
+import { validateImageMagicBytes } from '../utils/imageValidation';
+import { logWarn } from '../utils/logger';
 import { signLocalUploadToken, verifyLocalUploadToken } from '../utils/uploadToken';
 import { readBoundedString } from '../utils/validation';
 
@@ -75,13 +77,10 @@ const deleteR2Objects = async (keys: string[]): Promise<void> => {
       try {
         await deleteObject(key);
       } catch (err) {
-        console.warn(
-          JSON.stringify({
-            event: 'r2_delete_failed',
-            key,
-            message: err instanceof Error ? err.message : 'Unknown error',
-          })
-        );
+        logWarn('r2_delete_failed', {
+          key,
+          message: err instanceof Error ? err.message : 'Unknown error',
+        });
       }
     })
   );
@@ -204,7 +203,7 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
     if (!isR2PhotoServingConfigured()) {
       return res.status(503).json({ error: 'Photo storage public URL is not configured' });
     }
-    const uploadUrl = await createPresignedUploadUrl(key, contentType);
+    const uploadUrl = await createPresignedUploadUrl(key, contentType, size);
     const url = getPublicPhotoUrl(key);
     return res.status(201).json({
       key,
@@ -254,8 +253,37 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
     if (!isR2PhotoServingConfigured()) {
       return res.status(503).json({ error: 'Photo storage public URL is not configured' });
     }
-    if (!(await objectExists(key))) {
+    const inspection = await inspectUploadedObject(key);
+    if (!inspection.exists) {
       return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
+    }
+    if (
+      inspection.contentLength == null ||
+      inspection.contentLength <= 0 ||
+      inspection.contentLength > MAX_PHOTO_BYTES ||
+      inspection.contentLength !== size
+    ) {
+      logWarn('r2_upload_size_mismatch', {
+        key,
+        expectedSize: size,
+        actualSize: inspection.contentLength ?? null,
+      });
+      await deleteR2Objects([key]);
+      return res.status(400).json({ error: 'Uploaded photo size does not match metadata' });
+    }
+    const magicCheck = validateImageMagicBytes(
+      inspection.headerBytes ?? new Uint8Array(0),
+      contentType
+    );
+    if (!magicCheck.ok) {
+      logWarn('r2_upload_invalid_image', {
+        key,
+        declaredType: contentType,
+        detectedType: magicCheck.detectedType,
+        reason: magicCheck.reason,
+      });
+      await deleteR2Objects([key]);
+      return res.status(400).json({ error: 'Invalid or corrupted image file' });
     }
     const url = getPublicPhotoUrl(key);
     const { previousObjectKey } = await store.upsertStepPhoto({
@@ -274,8 +302,16 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
     });
   }
 
-  if (!store.hasPhotoBlob(key)) {
+  const blob = store.getPhotoBlob(key);
+  if (!blob) {
     return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
+  }
+  if (blob.buffer.length !== size || blob.contentType !== contentType) {
+    return res.status(400).json({ error: 'Uploaded photo size or type does not match metadata' });
+  }
+  const localMagic = validateImageMagicBytes(blob.buffer, contentType);
+  if (!localMagic.ok) {
+    return res.status(400).json({ error: 'Invalid or corrupted image file' });
   }
 
   const url = `/api/uploads/${key}`;
@@ -333,6 +369,17 @@ export const putUploadedPhoto = async (req: Request, res: Response) => {
   const token = typeof req.query.token === 'string' ? req.query.token : undefined;
   if (!verifyLocalUploadToken(token, key, contentType, body.length)) {
     return res.status(401).json({ error: 'Invalid or expired upload token' });
+  }
+
+  const magicCheck = validateImageMagicBytes(body, contentType);
+  if (!magicCheck.ok) {
+    logWarn('local_upload_invalid_image', {
+      key,
+      declaredType: contentType,
+      detectedType: magicCheck.detectedType,
+      reason: magicCheck.reason,
+    });
+    return res.status(400).json({ error: 'Invalid or corrupted image file' });
   }
 
   if (!(await store.getPin(req.params.pinId))) {

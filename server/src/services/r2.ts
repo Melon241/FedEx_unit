@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import {
   DeleteObjectCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -14,6 +15,13 @@ type R2Config = {
   bucket: string;
   accessKeyId: string;
   secretAccessKey: string;
+};
+
+export type UploadedObjectInspection = {
+  exists: boolean;
+  contentLength?: number;
+  contentType?: string;
+  headerBytes?: Uint8Array;
 };
 
 let client: S3Client | undefined;
@@ -66,7 +74,11 @@ export const getPublicPhotoUrl = (key: string): string => {
   return `${base}/${key}`;
 };
 
-export const createPresignedUploadUrl = async (key: string, contentType: string): Promise<string> => {
+export const createPresignedUploadUrl = async (
+  key: string,
+  contentType: string,
+  contentLength: number
+): Promise<string> => {
   const config = readConfig();
   if (!config) throw new Error('Cloudflare R2 is not configured');
 
@@ -76,6 +88,7 @@ export const createPresignedUploadUrl = async (key: string, contentType: string)
       Bucket: config.bucket,
       Key: key,
       ContentType: contentType,
+      ContentLength: contentLength,
     }),
     { expiresIn: UPLOAD_EXPIRES_IN_SECONDS }
   );
@@ -91,6 +104,32 @@ export const objectExists = async (key: string): Promise<boolean> => {
   } catch (error) {
     const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
     if (status === 404) return false;
+    throw error;
+  }
+};
+
+export const inspectUploadedObject = async (key: string): Promise<UploadedObjectInspection> => {
+  const config = readConfig();
+  if (!config) throw new Error('Cloudflare R2 is not configured');
+
+  try {
+    const head = await getClient().send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+    const rangeRes = await getClient().send(
+      new GetObjectCommand({ Bucket: config.bucket, Key: key, Range: 'bytes=0-15' })
+    );
+    const headerBytes = rangeRes.Body ? await rangeRes.Body.transformToByteArray() : new Uint8Array(0);
+    return {
+      exists: true,
+      contentLength: typeof head.ContentLength === 'number' ? head.ContentLength : undefined,
+      contentType: head.ContentType,
+      headerBytes,
+    };
+  } catch (error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const name = (error as { name?: string }).name;
+    if (status === 404 || name === 'NotFound' || name === 'NoSuchKey') {
+      return { exists: false };
+    }
     throw error;
   }
 };

@@ -480,9 +480,6 @@ export const ensureSeeded = async (): Promise<void> => {
     }
       return;
     } catch (error) {
-      if (process.env.NODE_ENV === 'production') {
-        throw error;
-      }
       await disableDatabaseFallback(error instanceof Error ? error.message : 'Database connection failed');
     }
   }

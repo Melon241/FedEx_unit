@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../database/prisma';
+import { logWarn } from './logger';
 
 export type AuthRole = 'admin' | 'driver';
 export type AuthContext =
@@ -17,10 +18,49 @@ declare global {
 }
 
 const EPHEMERAL_DEV_SECRET = randomBytes(32).toString('hex');
+const MIN_PRODUCTION_JWT_SECRET_LENGTH = 32;
+const DISALLOWED_PLACEHOLDERS = new Set([
+  'dev-jwt-secret-change-me',
+  'changeme',
+  'change-me',
+  'secret',
+  'jwt_secret',
+]);
+
+const isWeakOrPlaceholderSecret = (value: string): boolean => {
+  const lower = value.toLowerCase();
+  return (
+    DISALLOWED_PLACEHOLDERS.has(lower) ||
+    lower.includes('change-me') ||
+    lower.includes('your-') ||
+    lower.includes('your_') ||
+    lower.includes('<') ||
+    lower.includes('>')
+  );
+};
+
+export const assertAuthConfig = (): void => {
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured && isWeakOrPlaceholderSecret(configured)) {
+    throw new Error('JWT_SECRET must not be set to a placeholder or default value');
+  }
+  if (process.env.NODE_ENV === 'production') {
+    if (!configured || configured.length < MIN_PRODUCTION_JWT_SECRET_LENGTH) {
+      throw new Error(
+        `JWT_SECRET environment variable must be set to at least ${MIN_PRODUCTION_JWT_SECRET_LENGTH} characters in production`
+      );
+    }
+  }
+};
 
 const getJwtSecret = (): string => {
   const configured = process.env.JWT_SECRET?.trim();
-  if (configured) return configured;
+  if (configured) {
+    if (isWeakOrPlaceholderSecret(configured)) {
+      throw new Error('JWT_SECRET must not be set to a placeholder or default value');
+    }
+    return configured;
+  }
   if (process.env.NODE_ENV === 'production') {
     throw new Error('JWT_SECRET environment variable must be set in production');
   }
@@ -66,7 +106,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     return next();
   }
 
-  console.warn(JSON.stringify({ event: 'auth_failed', method: req.method, path: req.path }));
+  logWarn('auth_failed', { method: req.method, path: req.path });
   return res.status(401).json({ error: 'Unauthorized' });
 };
 

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../database/prisma';
+import { recordGeocodeCacheHit, recordGeocodeCacheMiss } from './geoMetrics';
 
 export const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_MEMORY_ENTRIES = 2000;
@@ -13,6 +14,7 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
     if (hit.expiresAt > now) {
       memStore.delete(key);
       memStore.set(key, hit);
+      recordGeocodeCacheHit('memory');
       return hit.value as T;
     }
     memStore.delete(key);
@@ -20,10 +22,14 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
 
   try {
     const row = await prisma.geocodeCache.findUnique({ where: { key } });
-    if (!row) return null;
+    if (!row) {
+      recordGeocodeCacheMiss();
+      return null;
+    }
     const expiresAt = row.expiresAt.getTime();
     if (expiresAt <= now) {
       await prisma.geocodeCache.delete({ where: { key } }).catch(() => undefined);
+      recordGeocodeCacheMiss();
       return null;
     }
     if (memStore.size >= MAX_MEMORY_ENTRIES) {
@@ -31,8 +37,10 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
       if (oldest !== undefined) memStore.delete(oldest);
     }
     memStore.set(key, { expiresAt, value: row.value });
+    recordGeocodeCacheHit('db');
     return row.value as T;
   } catch {
+    recordGeocodeCacheMiss();
     return null;
   }
 };

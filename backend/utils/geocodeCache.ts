@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getPool, isDatabaseConfigured } from '../db';
+import { recordGeocodeCacheHit, recordGeocodeCacheMiss } from './geoMetrics';
 
 export const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_CACHE_ENTRIES = 5000;
@@ -83,6 +84,7 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
     } else {
       memStore.delete(key);
       memStore.set(key, entry);
+      recordGeocodeCacheHit('memory');
       return entry.value as T;
     }
   }
@@ -94,10 +96,14 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
         [key]
       );
       const row = res.rows[0];
-      if (!row) return null;
+      if (!row) {
+        recordGeocodeCacheMiss();
+        return null;
+      }
       const expiresAtMs = new Date(row.expiresAt as string | Date).getTime();
       if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
         void getPool().query('DELETE FROM "GeocodeCache" WHERE "key" = $1', [key]).catch(() => undefined);
+        recordGeocodeCacheMiss();
         return null;
       }
       const cachedAt = expiresAtMs - GEOCODE_CACHE_TTL_MS;
@@ -106,12 +112,15 @@ export const getCachedGeocode = async <T>(key: string): Promise<T | null> => {
         if (oldestKey !== undefined) memStore.delete(oldestKey);
       }
       memStore.set(key, { cachedAt, value: row.value });
+      recordGeocodeCacheHit('db');
       return row.value as T;
     } catch {
+      recordGeocodeCacheMiss();
       return null;
     }
   }
 
+  recordGeocodeCacheMiss();
   return null;
 };
 
