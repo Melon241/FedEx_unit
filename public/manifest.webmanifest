@@ -1,0 +1,29 @@
+{
+  "name": "GPS Unit Finder",
+  "short_name": "GPS Finder",
+  "description": "GPS-based unit finder with interactive map, saved delivery pins, step-by-step arrival instructions, photo guides, and nearby parking.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#00573a",
+  "background_color": "#00573a",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

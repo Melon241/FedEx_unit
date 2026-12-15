@@ -7,9 +7,10 @@ import {
   inspectUploadedObject,
   isR2Configured,
   isR2PhotoServingConfigured,
+  readObject,
   UPLOAD_EXPIRES_IN,
 } from '../services/r2';
-import { store } from '../store';
+import { store, type StepProposalRecord } from '../store';
 import { validateImageMagicBytes } from '../utils/imageValidation';
 import { logWarn } from '../utils/logger';
 import { signLocalUploadToken, verifyLocalUploadToken } from '../utils/uploadToken';
@@ -47,6 +48,9 @@ const readStepKey = (value: unknown): string | null => {
   return result.value;
 };
 
+/** New photos are never public: they are read through the API, which checks the login. */
+const privatePhotoUrl = (key: string): string => `/api/files/${key}`;
+
 const readObjectKey = (value: unknown): string | null => {
   const result = readBoundedString(value, MAX_OBJECT_KEY_LENGTH);
   if (!result.ok || !result.value || !OBJECT_KEY_PATTERN.test(result.value)) return null;
@@ -70,7 +74,8 @@ const readStepKeyList = (value: unknown): string[] | null => {
   return keys;
 };
 
-const deleteR2Objects = async (keys: string[]): Promise<void> => {
+const deleteStoredObjects = async (keys: string[]): Promise<void> => {
+  for (const key of keys) store.deletePhotoBlob(key);
   if (!isR2Configured() || keys.length === 0) return;
   await Promise.all(
     keys.map(async (key) => {
@@ -119,13 +124,32 @@ const buildState = async (pinId: string): Promise<StepState> => {
   };
 };
 
+const toPendingChange = (p: StepProposalRecord) => ({
+  id: p.id,
+  stepKey: p.stepKey,
+  isNewStep: p.isNewStep,
+  title: p.title,
+  photoUri: p.photoKey ? privatePhotoUrl(p.photoKey) : null,
+  createdAt: p.createdAt,
+});
+
 export const getPinSteps = async (req: Request, res: Response) => {
   const pinId = req.params.id;
   if (!(await store.getPin(pinId))) {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  return res.status(200).json({ state: await buildState(pinId) });
+  // A driver sees only their own waiting changes; everyone else sees the approved version
+  const mine = req.auth?.role === 'driver' ? req.auth.driverId : undefined;
+  const pending =
+    req.auth?.role === 'driver' || req.auth?.role === 'admin'
+      ? await store.listStepProposals({ pinId, status: 'pending', driverAccountId: mine })
+      : [];
+
+  return res.status(200).json({
+    state: await buildState(pinId),
+    pending: pending.map(toPendingChange),
+  });
 };
 
 export const savePinSteps = async (req: Request, res: Response) => {
@@ -179,7 +203,7 @@ export const savePinSteps = async (req: Request, res: Response) => {
   }
 
   const staleKeys = await store.savePinStepsAndPrune(pinId, keys, details, customSteps);
-  await deleteR2Objects(staleKeys);
+  await deleteStoredObjects(staleKeys);
   return res.status(200).json({ state: await buildState(pinId) });
 };
 
@@ -198,13 +222,10 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   }
 
   const key = buildPhotoKey(pinId, stepKey, extension);
+  const url = privatePhotoUrl(key);
 
   if (isR2Configured()) {
-    if (!isR2PhotoServingConfigured()) {
-      return res.status(503).json({ error: 'Photo storage public URL is not configured' });
-    }
     const uploadUrl = await createPresignedUploadUrl(key, contentType, size);
-    const url = getPublicPhotoUrl(key);
     return res.status(201).json({
       key,
       uploadUrl,
@@ -216,8 +237,7 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   }
 
   const uploadToken = signLocalUploadToken(key, contentType, size, UPLOAD_EXPIRES_IN);
-  const url = `/api/uploads/${key}`;
-  const uploadUrl = `${url}?token=${encodeURIComponent(uploadToken)}`;
+  const uploadUrl = `/api/uploads/${key}?token=${encodeURIComponent(uploadToken)}`;
 
   return res.status(201).json({
     key,
@@ -229,6 +249,53 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   });
 };
 
+/** Checks that the uploaded file exists, matches what was declared, and is really an image. */
+const verifyUploadedPhoto = async (
+  key: string,
+  contentType: string,
+  size: number
+): Promise<string | null> => {
+  if (isR2Configured()) {
+    const inspection = await inspectUploadedObject(key);
+    if (!inspection.exists) return 'Uploaded photo was not found in storage';
+    if (
+      inspection.contentLength == null ||
+      inspection.contentLength <= 0 ||
+      inspection.contentLength > MAX_PHOTO_BYTES ||
+      inspection.contentLength !== size
+    ) {
+      logWarn('r2_upload_size_mismatch', {
+        key,
+        expectedSize: size,
+        actualSize: inspection.contentLength ?? null,
+      });
+      await deleteStoredObjects([key]);
+      return 'Uploaded photo size does not match metadata';
+    }
+    const magicCheck = validateImageMagicBytes(inspection.headerBytes ?? new Uint8Array(0), contentType);
+    if (!magicCheck.ok) {
+      logWarn('r2_upload_invalid_image', {
+        key,
+        declaredType: contentType,
+        detectedType: magicCheck.detectedType,
+        reason: magicCheck.reason,
+      });
+      await deleteStoredObjects([key]);
+      return 'Invalid or corrupted image file';
+    }
+    return null;
+  }
+
+  const blob = store.getPhotoBlob(key);
+  if (!blob) return 'Uploaded photo was not found in storage';
+  if (blob.buffer.length !== size || blob.contentType !== contentType) {
+    return 'Uploaded photo size or type does not match metadata';
+  }
+  if (!validateImageMagicBytes(blob.buffer, contentType).ok) return 'Invalid or corrupted image file';
+  return null;
+};
+
+/** Admin only: the photo goes live straight away. A driver's photo goes through a proposal. */
 export const confirmPhotoUpload = async (req: Request, res: Response) => {
   const pinId = req.params.id;
   const stepKey = readStepKey(req.body?.stepKey);
@@ -249,73 +316,11 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  if (isR2Configured()) {
-    if (!isR2PhotoServingConfigured()) {
-      return res.status(503).json({ error: 'Photo storage public URL is not configured' });
-    }
-    const inspection = await inspectUploadedObject(key);
-    if (!inspection.exists) {
-      return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
-    }
-    if (
-      inspection.contentLength == null ||
-      inspection.contentLength <= 0 ||
-      inspection.contentLength > MAX_PHOTO_BYTES ||
-      inspection.contentLength !== size
-    ) {
-      logWarn('r2_upload_size_mismatch', {
-        key,
-        expectedSize: size,
-        actualSize: inspection.contentLength ?? null,
-      });
-      await deleteR2Objects([key]);
-      return res.status(400).json({ error: 'Uploaded photo size does not match metadata' });
-    }
-    const magicCheck = validateImageMagicBytes(
-      inspection.headerBytes ?? new Uint8Array(0),
-      contentType
-    );
-    if (!magicCheck.ok) {
-      logWarn('r2_upload_invalid_image', {
-        key,
-        declaredType: contentType,
-        detectedType: magicCheck.detectedType,
-        reason: magicCheck.reason,
-      });
-      await deleteR2Objects([key]);
-      return res.status(400).json({ error: 'Invalid or corrupted image file' });
-    }
-    const url = getPublicPhotoUrl(key);
-    const { previousObjectKey } = await store.upsertStepPhoto({
-      pinId,
-      stepKey,
-      objectKey: key,
-      url,
-      contentType,
-      size,
-    });
-    if (previousObjectKey) {
-      await deleteR2Objects([previousObjectKey]);
-    }
-    return res.status(201).json({
-      photo: { key, url, contentType, size },
-    });
-  }
+  const problem = await verifyUploadedPhoto(key, contentType, size);
+  if (problem) return res.status(400).json({ error: problem });
 
-  const blob = store.getPhotoBlob(key);
-  if (!blob) {
-    return res.status(400).json({ error: 'Uploaded photo was not found in storage' });
-  }
-  if (blob.buffer.length !== size || blob.contentType !== contentType) {
-    return res.status(400).json({ error: 'Uploaded photo size or type does not match metadata' });
-  }
-  const localMagic = validateImageMagicBytes(blob.buffer, contentType);
-  if (!localMagic.ok) {
-    return res.status(400).json({ error: 'Invalid or corrupted image file' });
-  }
-
-  const url = `/api/uploads/${key}`;
-  await store.upsertStepPhoto({
+  const url = privatePhotoUrl(key);
+  const { previousObjectKey } = await store.upsertStepPhoto({
     pinId,
     stepKey,
     objectKey: key,
@@ -323,10 +328,194 @@ export const confirmPhotoUpload = async (req: Request, res: Response) => {
     contentType,
     size,
   });
+  if (previousObjectKey) await deleteStoredObjects([previousObjectKey]);
 
-  return res.status(201).json({
-    photo: { key, url, contentType, size },
+  return res.status(201).json({ photo: { key, url, contentType, size } });
+};
+
+const MAX_PENDING_PER_DRIVER = 10;
+
+export const createStepProposal = async (req: Request, res: Response) => {
+  const pinId = req.params.id;
+  if (req.auth?.role !== 'driver') {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+  const stepKey = readStepKey(req.body?.stepKey);
+  const isNewStep = req.body?.isNewStep === true;
+  const titleResult = readBoundedString(req.body?.title, MAX_TITLE_LENGTH);
+  const photoKey = req.body?.photoKey !== undefined ? readObjectKey(req.body.photoKey) : null;
+  const contentType = req.body?.contentType;
+  const size = readPhotoSize(req.body?.size);
+
+  if (!stepKey || !titleResult.ok || (req.body?.photoKey !== undefined && !photoKey)) {
+    return res.status(400).json({ error: 'Invalid change' });
+  }
+  const title = titleResult.value?.trim() || null;
+  if (!title && !photoKey) {
+    return res.status(400).json({ error: 'Add text or a photo to suggest' });
+  }
+  if (isNewStep && !title) {
+    return res.status(400).json({ error: 'A new step needs some text' });
+  }
+  if (photoKey) {
+    if (
+      !photoKey.startsWith(`pins/${pinId}/`) ||
+      !CONTENT_TYPE_EXTENSIONS[contentType as string] ||
+      size == null
+    ) {
+      return res.status(400).json({ error: 'Invalid photo metadata' });
+    }
+  }
+  if (!(await store.getPin(pinId))) {
+    return res.status(404).json({ error: 'Pin not found' });
+  }
+  if ((await store.countPendingStepProposals(req.auth.driverId)) >= MAX_PENDING_PER_DRIVER) {
+    return res.status(429).json({ error: 'You have too many changes waiting. Wait for the admin to review them.' });
+  }
+  if (photoKey) {
+    const problem = await verifyUploadedPhoto(photoKey, contentType, size as number);
+    if (problem) return res.status(400).json({ error: problem });
+    if (await store.getStepProposalByPhotoKey(photoKey)) {
+      return res.status(409).json({ error: 'That photo was already sent' });
+    }
+  }
+
+  const proposal = await store.createStepProposal({
+    pinId,
+    stepKey,
+    isNewStep,
+    title,
+    photoKey,
+    photoContentType: photoKey ? (contentType as string) : null,
+    photoSize: photoKey ? size : null,
+    driverAccountId: req.auth.driverId,
   });
+  return res.status(201).json({ pending: toPendingChange(proposal) });
+};
+
+/** Pending changes for the admin, with what is live now next to what was suggested. */
+export const listStepProposals = async (_req: Request, res: Response) => {
+  const items = await store.listStepProposals({ status: 'pending' });
+  const states = new Map<string, StepState>();
+  const result = [];
+  for (const item of items) {
+    let state = states.get(item.pinId);
+    if (!state) {
+      state = await buildState(item.pinId);
+      states.set(item.pinId, state);
+    }
+    const current = state.details[item.stepKey];
+    result.push({
+      ...toPendingChange(item),
+      pinId: item.pinId,
+      pinName: item.pinName,
+      building: item.building,
+      floor: item.floor,
+      driverName: item.driverName,
+      currentTitle: current?.title ?? null,
+      currentPhotoUri: current?.photoUri ?? null,
+    });
+  }
+  return res.status(200).json({ proposals: result });
+};
+
+export const approveStepProposal = async (req: Request, res: Response) => {
+  const proposal = await store.getStepProposal(req.params.id);
+  if (!proposal) return res.status(404).json({ error: 'Change not found' });
+  if (proposal.status !== 'pending') {
+    return res.status(400).json({ error: 'This change was already reviewed' });
+  }
+  if (!(await store.getPin(proposal.pinId))) {
+    return res.status(404).json({ error: 'Pin not found' });
+  }
+
+  const discard: string[] = [];
+  if (proposal.photoKey && proposal.photoContentType && proposal.photoSize) {
+    const { previousObjectKey } = await store.upsertStepPhoto({
+      pinId: proposal.pinId,
+      stepKey: proposal.stepKey,
+      objectKey: proposal.photoKey,
+      url: privatePhotoUrl(proposal.photoKey),
+      contentType: proposal.photoContentType,
+      size: proposal.photoSize,
+    });
+    if (previousObjectKey) discard.push(previousObjectKey);
+  }
+
+  const state = await buildState(proposal.pinId);
+  const details: Record<string, { title?: string; photoKey?: string }> = {};
+  for (const [key, detail] of Object.entries(state.details)) {
+    details[key] = {};
+    if (detail.title) details[key].title = detail.title;
+    if (detail.photoKey) details[key].photoKey = detail.photoKey;
+  }
+  details[proposal.stepKey] = details[proposal.stepKey] ?? {};
+  if (proposal.title) details[proposal.stepKey].title = proposal.title;
+
+  const customSteps = [...state.customSteps];
+  if (proposal.isNewStep && !customSteps.includes(proposal.stepKey)) {
+    customSteps.push(proposal.stepKey);
+  }
+  const stepOrder = [...state.stepOrder];
+  if (!stepOrder.includes(proposal.stepKey)) stepOrder.push(proposal.stepKey);
+
+  const keys: string[] = [];
+  for (const key of [...stepOrder, ...customSteps, ...Object.keys(details)]) {
+    if (!keys.includes(key)) keys.push(key);
+  }
+  discard.push(...(await store.savePinStepsAndPrune(proposal.pinId, keys, details, customSteps)));
+
+  const approved = await store.setStepProposalStatus(proposal.id, 'approved');
+  // Approving one change rejects the others for the same step
+  const rejected = await store.rejectOtherPendingProposals(proposal.pinId, proposal.stepKey, proposal.id);
+  for (const other of rejected) if (other.photoKey) discard.push(other.photoKey);
+
+  await deleteStoredObjects(Array.from(new Set(discard)));
+  return res.status(200).json({ proposal: approved, rejectedOthers: rejected.length });
+};
+
+export const rejectStepProposal = async (req: Request, res: Response) => {
+  const proposal = await store.getStepProposal(req.params.id);
+  if (!proposal) return res.status(404).json({ error: 'Change not found' });
+  if (proposal.status !== 'pending') {
+    return res.status(400).json({ error: 'This change was already reviewed' });
+  }
+  const rejected = await store.setStepProposalStatus(proposal.id, 'rejected');
+  if (proposal.photoKey) await deleteStoredObjects([proposal.photoKey]);
+  return res.status(200).json({ proposal: rejected });
+};
+
+/** Serves a new photo to a signed-in user: approved photos to anyone, waiting ones only to their sender and admins. */
+export const getPrivatePhoto = async (req: Request, res: Response) => {
+  const key = `pins/${req.params.pinId}/${req.params.fileName}`;
+  if (!OBJECT_KEY_PATTERN.test(key)) {
+    return res.status(400).json({ error: 'Invalid object key' });
+  }
+
+  const approved = (await store.getPinPhotos(req.params.pinId)).find((p) => p.objectKey === key);
+  let contentType = approved?.contentType;
+  if (!approved) {
+    const proposal = await store.getStepProposalByPhotoKey(key);
+    const allowed =
+      proposal?.status === 'pending' &&
+      (req.auth?.role === 'admin' ||
+        (req.auth?.role === 'driver' && proposal.driverAccountId === req.auth.driverId));
+    if (!proposal || !allowed) return res.status(404).json({ error: 'Photo not found' });
+    contentType = proposal.photoContentType ?? undefined;
+  }
+
+  let buffer: Buffer | undefined;
+  if (isR2Configured()) {
+    buffer = (await readObject(key))?.body;
+  } else {
+    buffer = store.getPhotoBlob(key)?.buffer;
+  }
+  if (!buffer) return res.status(404).json({ error: 'Photo not found' });
+
+  res.setHeader('Content-Type', contentType ?? 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.status(200).send(buffer);
 };
 
 export const deleteStepPhoto = async (req: Request, res: Response) => {
@@ -341,7 +530,7 @@ export const deleteStepPhoto = async (req: Request, res: Response) => {
 
   const deletedKey = await store.deleteStepPhoto(pinId, stepKey);
   if (deletedKey) {
-    await deleteR2Objects([deletedKey]);
+    await deleteStoredObjects([deletedKey]);
   }
   return res.status(204).send();
 };

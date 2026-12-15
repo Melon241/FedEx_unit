@@ -7,6 +7,15 @@ export const setApiAuthToken = (token: string | null) => {
   authToken = token;
 };
 
+/** Fetches a login-protected file (such as a step photo) as a Blob. */
+export const apiFetchBlob = async (path: string): Promise<Blob> => {
+  const headers = new Headers();
+  if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
+  const res = await fetch(path, { headers });
+  if (!res.ok) throw new Error('Could not load the photo.');
+  return res.blob();
+};
+
 export const apiFetch = async (
   path: string,
   options?: RequestInit & { timeoutMs?: number }

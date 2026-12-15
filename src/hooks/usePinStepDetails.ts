@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   confirmPhotoUpload,
   createPhotoUpload,
+  createStepProposal,
   deleteStepPhoto,
   getStepState,
   saveStepState,
+  type PendingChange,
   type StepState,
 } from '../api/steps';
 
@@ -30,7 +32,7 @@ const emptyState = (): PinStepState => ({ details: {}, customSteps: [], stepOrde
 const isSafePhotoUri = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.length <= MAX_URI_LENGTH &&
-  (value.startsWith('https://') || value.startsWith('http://') || value.startsWith('/api/uploads/'));
+  (value.startsWith('https://') || value.startsWith('http://') || value.startsWith('/api/uploads/') || value.startsWith('/api/files/'));
 
 const readStrings = (value: unknown, maxLength: number): string[] =>
   Array.isArray(value)
@@ -75,8 +77,11 @@ const sanitizeState = (value: unknown): PinStepState => {
   };
 };
 
-export const usePinStepDetails = (pinId: string) => {
+export const usePinStepDetails = (pinId: string, role: 'admin' | 'driver' = 'admin') => {
+  // Drivers never save steps themselves; they send suggestions for an admin to approve
+  const canEdit = role === 'admin';
   const [state, setState] = useState<PinStepState>(emptyState);
+  const [pending, setPending] = useState<PendingChange[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stateRef = useRef<PinStepState>(emptyState());
@@ -95,13 +100,14 @@ export const usePinStepDetails = (pinId: string) => {
     setState(emptyState());
     stateRef.current = emptyState();
     skipPersistRef.current = false;
-    persistEnabledRef.current = true;
+    persistEnabledRef.current = canEdit;
 
     getStepState(pinId)
       .then((loaded) => {
         if (cancelled) return;
         skipPersistRef.current = true;
-        setState(sanitizeState(loaded));
+        setState(sanitizeState(loaded.state));
+        setPending(loaded.pending);
         setReady(true);
       })
       .catch(() => {
@@ -114,7 +120,7 @@ export const usePinStepDetails = (pinId: string) => {
     return () => {
       cancelled = true;
     };
-  }, [pinId]);
+  }, [pinId, canEdit]);
 
   useEffect(() => {
     if (!ready || !persistEnabledRef.current) return;
@@ -239,8 +245,52 @@ export const usePinStepDetails = (pinId: string) => {
     [pinId]
   );
 
-  const uploadPhotoFile = useCallback(
-    async (stepKey: string, file: File) => {
+const MAX_PHOTO_DIMENSION = 1920;
+const COMPRESS_THRESHOLD_BYTES = 1_500_000;
+
+const compressImageIfNeeded = async (file: File): Promise<File> => {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxDim = Math.max(bitmap.width, bitmap.height);
+    if (maxDim <= MAX_PHOTO_DIMENSION && file.size <= COMPRESS_THRESHOLD_BYTES) {
+      bitmap.close();
+      return file;
+    }
+
+    const scale = maxDim > MAX_PHOTO_DIMENSION ? MAX_PHOTO_DIMENSION / maxDim : 1;
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return file;
+    }
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.82)
+    );
+    if (!blob || blob.size >= file.size) {
+      return file;
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+};
+
+  /** Compresses the photo and sends it to storage. It is not attached to a step yet. */
+  const uploadToStorage = useCallback(
+    async (stepKey: string, rawFile: File) => {
+      const file = await compressImageIfNeeded(rawFile);
       const contentType = CONTENT_TYPES.has(file.type) ? file.type : 'image/jpeg';
       const size = file.size;
       if (size <= 0 || size > MAX_PHOTO_BYTES) {
@@ -253,17 +303,18 @@ export const usePinStepDetails = (pinId: string) => {
         headers: { 'Content-Type': contentType },
         body: file,
       });
-
       if (!response.ok) {
         throw new Error('Could not upload the photo. Please try again.');
       }
+      return { key: upload.key, contentType, size };
+    },
+    [pinId]
+  );
 
-      const photo = await confirmPhotoUpload(pinId, {
-        stepKey,
-        key: upload.key,
-        contentType,
-        size,
-      });
+  const uploadPhotoFile = useCallback(
+    async (stepKey: string, rawFile: File) => {
+      const uploaded = await uploadToStorage(stepKey, rawFile);
+      const photo = await confirmPhotoUpload(pinId, { stepKey, ...uploaded });
 
       setState((prev) => {
         const next: PinStepState = {
@@ -283,7 +334,25 @@ export const usePinStepDetails = (pinId: string) => {
 
       return photo.url;
     },
-    [pinId]
+    [pinId, uploadToStorage]
+  );
+
+  /** Driver: send a text and/or photo change for an admin to review. Nothing goes live. */
+  const suggestChange = useCallback(
+    async (input: { stepKey: string; isNewStep?: boolean; title?: string; photo?: File }) => {
+      const uploaded = input.photo ? await uploadToStorage(input.stepKey, input.photo) : null;
+      const change = await createStepProposal(pinId, {
+        stepKey: input.stepKey,
+        isNewStep: input.isNewStep,
+        title: input.title,
+        ...(uploaded
+          ? { photoKey: uploaded.key, contentType: uploaded.contentType, size: uploaded.size }
+          : {}),
+      });
+      setPending((prev) => [...prev, change]);
+      return change;
+    },
+    [pinId, uploadToStorage]
   );
 
   const removePhoto = useCallback(
@@ -329,5 +398,7 @@ export const usePinStepDetails = (pinId: string) => {
     removeStep,
     uploadPhotoFile,
     removePhoto,
+    pending,
+    suggestChange,
   };
 };

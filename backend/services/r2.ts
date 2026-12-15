@@ -135,6 +135,27 @@ export const inspectUploadedObject = async (key: string): Promise<UploadedObject
   }
 };
 
+export const readObject = async (
+  key: string
+): Promise<{ body: Buffer; contentType?: string } | null> => {
+  const config = readConfig();
+  if (!config) throw new Error('Cloudflare R2 is not configured');
+
+  try {
+    const out = await getClient().send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+    if (!out.Body) return null;
+    return {
+      body: Buffer.from(await out.Body.transformToByteArray()),
+      contentType: out.ContentType,
+    };
+  } catch (error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const name = (error as { name?: string }).name;
+    if (status === 404 || name === 'NoSuchKey' || name === 'NotFound') return null;
+    throw error;
+  }
+};
+
 export const deleteObject = async (key: string): Promise<void> => {
   const config = readConfig();
   if (!config) throw new Error('Cloudflare R2 is not configured');

@@ -11,6 +11,59 @@ import {
 } from './db';
 import type { BoundingBox } from './utils/validation';
 
+export type GuideRunRecord = {
+  id: string;
+  driverAccountId: string;
+  pinId: string | null;
+  pinName: string;
+  startedAt: string;
+  endedAt: string;
+  endReason: string;
+  fixes: unknown[];
+  events: unknown[];
+  device: string | null;
+};
+
+export type BuildingPlanMeta = {
+  id: string;
+  building: string;
+  width: number;
+  height: number;
+  updatedAt: string;
+};
+
+export type BuildingSummary = {
+  building: string;
+  roomCount: number;
+  plan: BuildingPlanMeta | null;
+};
+
+type StoredPlan = BuildingPlanMeta & { buildingKey: string; contentType: string; data: Buffer };
+
+export const buildingKeyOf = (building: string): string => building.trim().toLowerCase();
+
+export type GuideRunSummary = {
+  id: string;
+  driverAccountId: string;
+  driverName: string | null;
+  pinId: string | null;
+  pinName: string;
+  building: string | null;
+  floor: string | null;
+  startedAt: string;
+  endedAt: string;
+  endReason: string;
+  fixCount: number;
+  eventCount: number;
+  motionSamples: number;
+};
+
+export type GuideRunDetail = GuideRunSummary & {
+  device: string | null;
+  fixes: unknown[];
+  events: unknown[];
+};
+
 export type AdminRecord = {
   id: string;
   email: string;
@@ -23,8 +76,14 @@ export type DriverSessionRecord = {
   id: string;
   name: string;
   normalizedName: string;
+  /** bcrypt hash of the PIN an admin issued; without one the driver cannot sign in */
+  pinHash?: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+export type DriverSummaryRecord = Pick<DriverSessionRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & {
+  hasPin: boolean;
 };
 
 export type PinRecord = {
@@ -32,6 +91,9 @@ export type PinRecord = {
   name: string;
   notes: string | null;
   address: string | null;
+  /** The building the room is in. Rooms with the same building name are grouped. */
+  building: string | null;
+  floor: string | null;
   latitude: number;
   longitude: number;
   createdAt: string;
@@ -75,6 +137,31 @@ export type StepPhotoRecord = {
   size: number;
   createdAt: string;
   updatedAt: string;
+};
+
+export type StepProposalStatus = 'pending' | 'approved' | 'rejected';
+
+/** A driver's suggested change to one step. It changes nothing until an admin approves it. */
+export type StepProposalRecord = {
+  id: string;
+  pinId: string;
+  stepKey: string;
+  isNewStep: boolean;
+  title: string | null;
+  photoKey: string | null;
+  photoContentType: string | null;
+  photoSize: number | null;
+  driverAccountId: string | null;
+  status: StepProposalStatus;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type StepProposalListItem = StepProposalRecord & {
+  pinName: string;
+  building: string | null;
+  floor: string | null;
+  driverName: string | null;
 };
 
 export type ZipAreaRecord = {
@@ -215,6 +302,58 @@ const locationRequests = new Map<string, LocationRequestRecord>();
 const pinSteps = new Map<string, PinStepRecord[]>();
 const stepPhotos = new Map<string, StepPhotoRecord[]>();
 const photoBlobs = new Map<string, StoredPhotoBlob>();
+const stepProposals = new Map<string, StepProposalRecord>();
+const guideRuns = new Map<string, GuideRunRecord>();
+const summarizeRun = (r: GuideRunRecord): GuideRunSummary => {
+  const pin = r.pinId ? pins.get(r.pinId) : undefined;
+  return {
+    id: r.id,
+    driverAccountId: r.driverAccountId,
+    driverName: driverUsers.get(r.driverAccountId)?.name ?? null,
+    pinId: r.pinId,
+    pinName: r.pinName,
+    building: pin?.building ?? null,
+    floor: pin?.floor ?? null,
+    startedAt: r.startedAt,
+    endedAt: r.endedAt,
+    endReason: r.endReason,
+    fixCount: r.fixes.length,
+    eventCount: r.events.length,
+    motionSamples: guideRunMotion.get(r.id)?.sampleCount ?? 0,
+  };
+};
+const mapRunRow = (row: Record<string, unknown>): GuideRunSummary => ({
+  id: String(row.id),
+  driverAccountId: String(row.driverAccountId),
+  driverName: row.driverName != null ? String(row.driverName) : null,
+  pinId: row.pinId != null ? String(row.pinId) : null,
+  pinName: String(row.pinName),
+  building: row.building != null ? String(row.building) : null,
+  floor: row.floor != null ? String(row.floor) : null,
+  startedAt: new Date(row.startedAt as string).toISOString(),
+  endedAt: new Date(row.endedAt as string).toISOString(),
+  endReason: String(row.endReason),
+  fixCount: Number(row.fixCount ?? 0),
+  eventCount: Number(row.eventCount ?? 0),
+  motionSamples: Number(row.motionSamples ?? 0),
+});
+const buildingPlans = new Map<string, StoredPlan>();
+const pinPlanMarks = new Map<string, { x: number; y: number }>();
+const planMeta = (p: StoredPlan): BuildingPlanMeta => ({
+  id: p.id,
+  building: p.building,
+  width: p.width,
+  height: p.height,
+  updatedAt: p.updatedAt,
+});
+const mapPlanRow = (row: Record<string, unknown>): BuildingPlanMeta => ({
+  id: String(row.id),
+  building: String(row.building),
+  width: Number(row.width),
+  height: Number(row.height),
+  updatedAt: new Date(row.updatedAt as string).toISOString(),
+});
+const guideRunMotion = new Map<string, { data: Buffer; sampleCount: number; headingApi: string | null }>();
 const zipAreas = new Map<string, ZipAreaRecord>();
 const houseAddresses = new Map<string, HouseAddressRecord>();
 
@@ -256,6 +395,7 @@ const loadPersistedDriverUsersLocal = () => {
           id: record.id,
           name: cleanName,
           normalizedName,
+          pinHash: typeof record.pinHash === 'string' ? record.pinHash : null,
           createdAt: typeof record.createdAt === 'string' ? record.createdAt : nowIso(),
           updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : nowIso(),
         };
@@ -268,16 +408,45 @@ const loadPersistedDriverUsersLocal = () => {
   }
 };
 
+const mapDriverRow = (row: Record<string, unknown>): DriverSessionRecord => ({
+  id: String(row.id),
+  name: String(row.name),
+  normalizedName: String(row.normalizedName),
+  pinHash: row.pinHash != null ? String(row.pinHash) : null,
+  createdAt: toIso(row.createdAt),
+  updatedAt: toIso(row.updatedAt),
+});
+
 const mapPinRow = (row: Record<string, unknown>): PinRecord => ({
   id: String(row.id),
   name: String(row.name),
   notes: row.notes != null ? String(row.notes) : null,
   address: row.address != null ? String(row.address) : null,
+  building: row.building != null ? String(row.building) : null,
+  floor: row.floor != null ? String(row.floor) : null,
   latitude: Number(row.latitude),
   longitude: Number(row.longitude),
   createdAt: toIso(row.createdAt),
   updatedAt: toIso(row.updatedAt),
 });
+
+const mapProposalRow = (row: Record<string, unknown>): StepProposalRecord => ({
+  id: String(row.id),
+  pinId: String(row.pinId),
+  stepKey: String(row.stepKey),
+  isNewStep: Boolean(row.isNewStep),
+  title: row.title != null ? String(row.title) : null,
+  photoKey: row.photoKey != null ? String(row.photoKey) : null,
+  photoContentType: row.photoContentType != null ? String(row.photoContentType) : null,
+  photoSize: row.photoSize != null ? Number(row.photoSize) : null,
+  driverAccountId: row.driverAccountId != null ? String(row.driverAccountId) : null,
+  status: String(row.status) as StepProposalStatus,
+  createdAt: toIso(row.createdAt),
+  updatedAt: toIso(row.updatedAt),
+});
+
+const PROPOSAL_COLUMNS =
+  '"id", "pinId", "stepKey", "isNewStep", "title", "photoKey", "photoContentType", "photoSize", "driverAccountId", "status", "createdAt", "updatedAt"';
 
 const mapRequestRow = (row: Record<string, unknown>): LocationRequestRecord => ({
   id: String(row.id),
@@ -383,17 +552,6 @@ export const ensureSeeded = async (): Promise<void> => {
          ON CONFLICT ("email") DO UPDATE SET "passwordHash" = EXCLUDED."passwordHash", "updatedAt" = CURRENT_TIMESTAMP`,
         [randomUUID(), adminEmail, hash]
       );
-    } else if (process.env.NODE_ENV !== 'production') {
-      const existingAdmins = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM "Admin"');
-      if (Number(existingAdmins.rows[0]?.count ?? 0) === 0) {
-        const devHash = await bcrypt.hash('Admin123!', 10);
-        await db.query(
-          `INSERT INTO "Admin" ("id", "email", "passwordHash", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-           ON CONFLICT ("email") DO NOTHING`,
-          [randomUUID(), 'admin1@gpsapp.local', devHash]
-        );
-      }
     }
 
     const areaCount = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM "ZipArea"');
@@ -494,31 +652,31 @@ export const ensureSeeded = async (): Promise<void> => {
     houseAddresses.set(house.id, house);
   }
 
-  const seedAdmins = [
-    { email: 'admin1@gpsapp.local', password: 'Admin123!' },
-    { email: 'admin2@gpsapp.local', password: 'Admin123!' },
-  ];
+  // Admin accounts come only from the environment; there is no built-in password
   const configuredEmail = process.env.ADMIN_SEED_EMAIL?.trim().toLowerCase();
   const configuredPassword = process.env.ADMIN_SEED_PASSWORD;
   if (configuredEmail && configuredPassword) {
-    seedAdmins.unshift({ email: configuredEmail, password: configuredPassword });
-  }
-
-  for (const admin of seedAdmins) {
-    const hash = await bcrypt.hash(admin.password, 10);
+    const hash = await bcrypt.hash(configuredPassword, 10);
     const ts = nowIso();
     const record: AdminRecord = {
       id: randomUUID(),
-      email: admin.email,
+      email: configuredEmail,
       passwordHash: hash,
       createdAt: ts,
       updatedAt: ts,
     };
     admins.set(record.id, record);
+  } else {
+    console.warn(
+      JSON.stringify({
+        event: 'no_admin_account',
+        message: 'Set ADMIN_SEED_EMAIL and ADMIN_SEED_PASSWORD to create an admin in memory mode',
+      })
+    );
   }
 
   const ts = nowIso();
-  const samplePins: Array<Omit<PinRecord, 'id' | 'createdAt' | 'updatedAt'>> = [
+  const samplePins: Array<Omit<PinRecord, 'id' | 'createdAt' | 'updatedAt' | 'building' | 'floor'>> = [
     {
       name: 'Building A - Loading Dock',
       address: '21800 Oxnard St, Woodland Hills, CA 91367',
@@ -544,7 +702,7 @@ export const ensureSeeded = async (): Promise<void> => {
 
   for (const item of samplePins) {
     const id = randomUUID();
-    pins.set(id, { id, ...item, createdAt: ts, updatedAt: ts });
+    pins.set(id, { id, ...item, building: null, floor: null, createdAt: ts, updatedAt: ts });
   }
 
   const reqId = randomUUID();
@@ -608,106 +766,100 @@ export const store = {
     return admins.get(id);
   },
 
-  async findOrCreateDriverSession(
-    rawName: string,
-    token: string
-  ): Promise<{ driver: DriverSessionRecord; created: boolean }> {
-    const cleanName = rawName.trim().replace(/\s+/g, ' ');
-    const normalizedName = cleanName.toLowerCase();
-
+  async findDriverByName(rawName: string): Promise<DriverSessionRecord | undefined> {
+    const normalizedName = rawName.trim().replace(/\s+/g, ' ').toLowerCase();
     if (isDatabaseConfigured()) {
-      const client = await getPool().connect();
-      try {
-        await client.query('BEGIN');
-        const existingRes = await client.query(
-          'SELECT "id", "name", "normalizedName", "createdAt", "updatedAt" FROM "DriverAccount" WHERE "normalizedName" = $1 LIMIT 1',
-          [normalizedName]
-        );
-        let driverRow = existingRes.rows[0];
-        let created = false;
-
-        if (driverRow) {
-          const updatedRes = await client.query(
-            'UPDATE "DriverAccount" SET "updatedAt" = CURRENT_TIMESTAMP WHERE "id" = $1 RETURNING "id", "name", "normalizedName", "createdAt", "updatedAt"',
-            [driverRow.id]
-          );
-          driverRow = updatedRes.rows[0];
-        } else {
-          created = true;
-          const insertedRes = await client.query(
-            `INSERT INTO "DriverAccount" ("id", "name", "normalizedName", "createdAt", "updatedAt")
-             VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-             ON CONFLICT ("normalizedName") DO UPDATE SET "updatedAt" = CURRENT_TIMESTAMP
-             RETURNING "id", "name", "normalizedName", "createdAt", "updatedAt"`,
-            [randomUUID(), cleanName, normalizedName]
-          );
-          driverRow = insertedRes.rows[0];
-        }
-
-        const expiresAt = new Date(Date.now() + DRIVER_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
-        await client.query(
-          `INSERT INTO "DriverSession" ("id", "name", "token", "driverAccountId", "expiresAt", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-          [randomUUID(), String(driverRow.name), token, String(driverRow.id), expiresAt]
-        );
-        await client.query('COMMIT');
-
-        return {
-          driver: {
-            id: String(driverRow.id),
-            name: String(driverRow.name),
-            normalizedName: String(driverRow.normalizedName),
-            createdAt: toIso(driverRow.createdAt),
-            updatedAt: toIso(driverRow.updatedAt),
-          },
-          created,
-        };
-      } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-      } finally {
-        client.release();
-      }
+      const res = await getPool().query(
+        `SELECT "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"
+         FROM "DriverAccount" WHERE "normalizedName" = $1 LIMIT 1`,
+        [normalizedName]
+      );
+      return res.rows[0] ? mapDriverRow(res.rows[0]) : undefined;
     }
+    const id = driverIdByNormalizedName.get(normalizedName);
+    return id ? driverUsers.get(id) : undefined;
+  },
 
-    const existingId = driverIdByNormalizedName.get(normalizedName);
+  async createDriverSession(driver: DriverSessionRecord, token: string): Promise<void> {
+    if (isDatabaseConfigured()) {
+      const expiresAt = new Date(Date.now() + DRIVER_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
+      await getPool().query(
+        `INSERT INTO "DriverSession" ("id", "name", "token", "driverAccountId", "expiresAt", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [randomUUID(), driver.name, token, driver.id, expiresAt]
+      );
+      return;
+    }
+    driverTokens.set(token, driver.id);
+  },
+
+  /** Create a driver with a PIN, or give one to an older account that has none. */
+  async createDriverWithPin(
+    rawName: string,
+    pinHash: string
+  ): Promise<DriverSessionRecord | 'exists'> {
+    const name = rawName.trim().replace(/\s+/g, ' ');
+    const existing = await this.findDriverByName(name);
+    if (existing?.pinHash) return 'exists';
+    if (existing) return (await this.setDriverPin(existing.id, pinHash)) ?? 'exists';
+
+    const normalizedName = name.toLowerCase();
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `INSERT INTO "DriverAccount" ("id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT ("normalizedName") DO NOTHING
+         RETURNING "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"`,
+        [randomUUID(), name, normalizedName, pinHash]
+      );
+      return res.rows[0] ? mapDriverRow(res.rows[0]) : 'exists';
+    }
     const ts = nowIso();
-    if (existingId) {
-      const existing = driverUsers.get(existingId);
-      if (existing) {
-        existing.updatedAt = ts;
-        driverTokens.set(token, existing.id);
-        persistDriverUsersLocal();
-        return { driver: existing, created: false };
-      }
-    }
-
     const record: DriverSessionRecord = {
       id: randomUUID(),
-      name: cleanName,
+      name,
       normalizedName,
+      pinHash,
       createdAt: ts,
       updatedAt: ts,
     };
     driverUsers.set(record.id, record);
     driverIdByNormalizedName.set(normalizedName, record.id);
-    driverTokens.set(token, record.id);
     persistDriverUsersLocal();
-    return { driver: record, created: true };
+    return record;
+  },
+
+  /** Set or clear (null) a driver's PIN. Every existing session for that driver ends. */
+  async setDriverPin(id: string, pinHash: string | null): Promise<DriverSessionRecord | undefined> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `UPDATE "DriverAccount" SET "pinHash" = $2, "updatedAt" = CURRENT_TIMESTAMP WHERE "id" = $1
+         RETURNING "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"`,
+        [id, pinHash]
+      );
+      if (!res.rows[0]) return undefined;
+      await getPool().query('DELETE FROM "DriverSession" WHERE "driverAccountId" = $1', [id]);
+      return mapDriverRow(res.rows[0]);
+    }
+    const record = driverUsers.get(id);
+    if (!record) return undefined;
+    record.pinHash = pinHash;
+    record.updatedAt = nowIso();
+    for (const [token, driverId] of driverTokens) {
+      if (driverId === id) driverTokens.delete(token);
+    }
+    persistDriverUsersLocal();
+    return record;
   },
 
   async findDriverByToken(token: string): Promise<DriverSessionRecord | undefined> {
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        `SELECT
-           COALESCE(da."id", ds."id") AS "id",
-           COALESCE(da."name", ds."name") AS "name",
-           COALESCE(da."normalizedName", LOWER(ds."name")) AS "normalizedName",
-           COALESCE(da."createdAt", ds."createdAt") AS "createdAt",
-           COALESCE(da."updatedAt", ds."updatedAt") AS "updatedAt"
+        `SELECT da."id", da."name", da."normalizedName", da."createdAt", da."updatedAt"
          FROM "DriverSession" ds
-         LEFT JOIN "DriverAccount" da ON da."id" = ds."driverAccountId"
+         JOIN "DriverAccount" da ON da."id" = ds."driverAccountId"
          WHERE ds."token" = $1
+           AND da."pinHash" IS NOT NULL
            AND (ds."expiresAt" IS NULL OR ds."expiresAt" > CURRENT_TIMESTAMP)
          LIMIT 1`,
         [token]
@@ -727,45 +879,11 @@ export const store = {
     return driverId ? driverUsers.get(driverId) : undefined;
   },
 
-  async listDriverNameSuggestions(query: string, limit = 8): Promise<string[]> {
-    const q = query.trim().replace(/\s+/g, ' ').toLowerCase();
-    if (isDatabaseConfigured()) {
-      const res = q
-        ? await getPool().query(
-            `SELECT "name"
-             FROM "DriverAccount"
-             WHERE "normalizedName" LIKE $1
-             ORDER BY CASE WHEN "normalizedName" LIKE $2 THEN 0 ELSE 1 END ASC, "updatedAt" DESC
-             LIMIT $3`,
-            [`%${q}%`, `${q}%`, limit]
-          )
-        : await getPool().query(
-            `SELECT "name" FROM "DriverAccount" ORDER BY "updatedAt" DESC LIMIT $1`,
-            [limit]
-          );
-      return res.rows.map((row) => String(row.name));
-    }
-
-    const all = Array.from(driverUsers.values()).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    const matching = q ? all.filter((d) => d.normalizedName.includes(q)) : all;
-    matching.sort((a, b) => {
-      if (q) {
-        const aPrefix = a.normalizedName.startsWith(q) ? 0 : 1;
-        const bPrefix = b.normalizedName.startsWith(q) ? 0 : 1;
-        if (aPrefix !== bPrefix) return aPrefix - bPrefix;
-      }
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
-    return matching.slice(0, limit).map((d) => d.name);
-  },
-
   async listDriversPaginated(options?: {
     query?: string;
     limit?: number;
     offset?: number;
-  }): Promise<PaginatedResult<Pick<DriverSessionRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'>>> {
+  }): Promise<PaginatedResult<DriverSummaryRecord>> {
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     const q = options?.query?.trim().replace(/\s+/g, ' ').toLowerCase() ?? '';
@@ -785,7 +903,7 @@ export const store = {
       const total = Number(countRes.rows[0]?.total ?? 0);
 
       const dataRes = await getPool().query(
-        `SELECT "id", "name", "createdAt", "updatedAt"
+        `SELECT "id", "name", "createdAt", "updatedAt", ("pinHash" IS NOT NULL) AS "hasPin"
          FROM "DriverAccount"
          ${whereSql}
          ORDER BY "updatedAt" DESC, "id" DESC
@@ -795,6 +913,7 @@ export const store = {
       const items = dataRes.rows.map((row) => ({
         id: String(row.id),
         name: String(row.name),
+        hasPin: Boolean(row.hasPin),
         createdAt: toIso(row.createdAt),
         updatedAt: toIso(row.updatedAt),
       }));
@@ -811,9 +930,10 @@ export const store = {
     const filtered = Array.from(driverUsers.values())
       .filter((d) => !q || d.normalizedName.includes(q))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
-    const slice = filtered.slice(offset, offset + limit).map(({ id, name, createdAt, updatedAt }) => ({
+    const slice = filtered.slice(offset, offset + limit).map(({ id, name, pinHash, createdAt, updatedAt }) => ({
       id,
       name,
+      hasPin: Boolean(pinHash),
       createdAt,
       updatedAt,
     }));
@@ -827,7 +947,7 @@ export const store = {
     };
   },
 
-  async listDrivers(): Promise<Array<Pick<DriverSessionRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'>>> {
+  async listDrivers(): Promise<DriverSummaryRecord[]> {
     const result = await this.listDriversPaginated({ limit: 200, offset: 0 });
     return result.items;
   },
@@ -901,7 +1021,7 @@ export const store = {
         baseParams.push(`%${q}%`);
         const p = `$${baseParams.length}`;
         baseWhere.push(
-          `("name" ILIKE ${p} OR COALESCE("address", '') ILIKE ${p} OR COALESCE("notes", '') ILIKE ${p})`
+          `("name" ILIKE ${p} OR COALESCE("address", '') ILIKE ${p} OR COALESCE("notes", '') ILIKE ${p} OR COALESCE("building", '') ILIKE ${p})`
         );
       }
 
@@ -929,7 +1049,7 @@ export const store = {
       if (!cursor) pageParams.push(offset);
 
       const rowsRes = await getPool().query(
-        `SELECT "id", "name", "notes", "address", "latitude", "longitude", "createdAt", "updatedAt"
+        `SELECT "id", "name", "notes", "address", "building", "floor", "latitude", "longitude", "createdAt", "updatedAt"
          FROM "Pin"
          ${pageWhereSql}
          ORDER BY "createdAt" DESC, "id" DESC
@@ -973,7 +1093,8 @@ export const store = {
         (p) =>
           p.name.toLowerCase().includes(qLower) ||
           (p.address ?? '').toLowerCase().includes(qLower) ||
-          (p.notes ?? '').toLowerCase().includes(qLower)
+          (p.notes ?? '').toLowerCase().includes(qLower) ||
+          (p.building ?? '').toLowerCase().includes(qLower)
       );
     }
 
@@ -1009,7 +1130,7 @@ export const store = {
   async getPin(id: string): Promise<PinRecord | undefined> {
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        'SELECT "id", "name", "notes", "address", "latitude", "longitude", "createdAt", "updatedAt" FROM "Pin" WHERE "id" = $1 LIMIT 1',
+        'SELECT "id", "name", "notes", "address", "building", "floor", "latitude", "longitude", "createdAt", "updatedAt" FROM "Pin" WHERE "id" = $1 LIMIT 1',
         [id]
       );
       return res.rows[0] ? mapPinRow(res.rows[0]) : undefined;
@@ -1021,15 +1142,26 @@ export const store = {
     name: string;
     notes: string | null;
     address: string | null;
+    building?: string | null;
+    floor?: string | null;
     latitude: number;
     longitude: number;
   }): Promise<PinRecord> {
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        `INSERT INTO "Pin" ("id", "name", "notes", "address", "latitude", "longitude", "createdAt", "updatedAt")
-         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-         RETURNING "id", "name", "notes", "address", "latitude", "longitude", "createdAt", "updatedAt"`,
-        [randomUUID(), input.name, input.notes, input.address, input.latitude, input.longitude]
+        `INSERT INTO "Pin" ("id", "name", "notes", "address", "building", "floor", "latitude", "longitude", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         RETURNING "id", "name", "notes", "address", "building", "floor", "latitude", "longitude", "createdAt", "updatedAt"`,
+        [
+          randomUUID(),
+          input.name,
+          input.notes,
+          input.address,
+          input.building ?? null,
+          input.floor ?? null,
+          input.latitude,
+          input.longitude,
+        ]
       );
       return mapPinRow(res.rows[0]);
     }
@@ -1040,6 +1172,8 @@ export const store = {
       name: input.name,
       notes: input.notes,
       address: input.address,
+      building: input.building ?? null,
+      floor: input.floor ?? null,
       latitude: input.latitude,
       longitude: input.longitude,
       createdAt: ts,
@@ -1051,16 +1185,17 @@ export const store = {
 
   async updatePin(
     id: string,
-    data: Partial<Pick<PinRecord, 'name' | 'notes' | 'address' | 'latitude' | 'longitude'>>
+    data: Partial<Pick<PinRecord, 'name' | 'notes' | 'address' | 'building' | 'floor' | 'latitude' | 'longitude'>>
   ): Promise<PinRecord | undefined> {
     if (isDatabaseConfigured()) {
       const existing = await this.getPin(id);
       if (!existing) return undefined;
       const res = await getPool().query(
         `UPDATE "Pin"
-         SET "name" = $2, "notes" = $3, "address" = $4, "latitude" = $5, "longitude" = $6, "updatedAt" = CURRENT_TIMESTAMP
+         SET "name" = $2, "notes" = $3, "address" = $4, "building" = $7, "floor" = $8,
+             "latitude" = $5, "longitude" = $6, "updatedAt" = CURRENT_TIMESTAMP
          WHERE "id" = $1
-         RETURNING "id", "name", "notes", "address", "latitude", "longitude", "createdAt", "updatedAt"`,
+         RETURNING "id", "name", "notes", "address", "building", "floor", "latitude", "longitude", "createdAt", "updatedAt"`,
         [
           id,
           data.name !== undefined ? data.name : existing.name,
@@ -1068,6 +1203,8 @@ export const store = {
           data.address !== undefined ? data.address : existing.address,
           data.latitude !== undefined ? data.latitude : existing.latitude,
           data.longitude !== undefined ? data.longitude : existing.longitude,
+          data.building !== undefined ? data.building : existing.building,
+          data.floor !== undefined ? data.floor : existing.floor,
         ]
       );
       return res.rows[0] ? mapPinRow(res.rows[0]) : undefined;
@@ -1090,7 +1227,14 @@ export const store = {
         'SELECT "objectKey" FROM "StepPhoto" WHERE "pinId" = $1',
         [id]
       );
-      const keys = photosRes.rows.map((r) => String(r.objectKey));
+      const proposalRes = await getPool().query(
+        'SELECT "photoKey" FROM "StepProposal" WHERE "pinId" = $1 AND "photoKey" IS NOT NULL',
+        [id]
+      );
+      const keys = [
+        ...photosRes.rows.map((r) => String(r.objectKey)),
+        ...proposalRes.rows.map((r) => String(r.photoKey)),
+      ];
       await getPool().query('DELETE FROM "Pin" WHERE "id" = $1', [id]);
       for (const key of keys) photoBlobs.delete(key);
       return keys;
@@ -1098,7 +1242,13 @@ export const store = {
 
     const photos = stepPhotos.get(id) ?? [];
     const keys = photos.map((p) => p.objectKey);
+    for (const [proposalId, proposal] of stepProposals) {
+      if (proposal.pinId !== id) continue;
+      if (proposal.photoKey) keys.push(proposal.photoKey);
+      stepProposals.delete(proposalId);
+    }
     for (const key of keys) photoBlobs.delete(key);
+    pinPlanMarks.delete(id);
     stepPhotos.delete(id);
     pinSteps.delete(id);
     pins.delete(id);
@@ -1581,6 +1731,500 @@ export const store = {
       existing && existing.objectKey !== input.objectKey ? existing.objectKey : undefined;
     if (previousObjectKey) photoBlobs.delete(previousObjectKey);
     return { previousObjectKey, photo: nextPhoto };
+  },
+
+  /** Every building label used by a room, with its floor plan if one was uploaded. */
+  async listBuildings(): Promise<BuildingSummary[]> {
+    const rooms = new Map<string, { building: string; roomCount: number }>();
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT MIN("building") AS "building", COUNT(*)::int AS "n"
+         FROM "Pin" WHERE "building" IS NOT NULL AND btrim("building") <> ''
+         GROUP BY lower(btrim("building"))`
+      );
+      for (const row of res.rows) {
+        rooms.set(buildingKeyOf(String(row.building)), { building: String(row.building).trim(), roomCount: Number(row.n) });
+      }
+    } else {
+      for (const pin of pins.values()) {
+        if (!pin.building?.trim()) continue;
+        const key = buildingKeyOf(pin.building);
+        const cur = rooms.get(key);
+        rooms.set(key, { building: cur?.building ?? pin.building.trim(), roomCount: (cur?.roomCount ?? 0) + 1 });
+      }
+    }
+    const plans = new Map<string, BuildingPlanMeta>();
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT "id","building","buildingKey","width","height","updatedAt" FROM "BuildingPlan"`
+      );
+      for (const row of res.rows) plans.set(String(row.buildingKey), mapPlanRow(row));
+    } else {
+      for (const [key, p] of buildingPlans) plans.set(key, planMeta(p));
+    }
+    const keys = new Set([...rooms.keys(), ...plans.keys()]);
+    return Array.from(keys)
+      .map((key) => ({
+        building: rooms.get(key)?.building ?? plans.get(key)!.building,
+        roomCount: rooms.get(key)?.roomCount ?? 0,
+        plan: plans.get(key) ?? null,
+      }))
+      .sort((a, b) => a.building.localeCompare(b.building));
+  },
+
+  /** One plan per building; uploading again replaces it. */
+  async saveBuildingPlan(input: {
+    building: string;
+    contentType: string;
+    data: Buffer;
+    width: number;
+    height: number;
+  }): Promise<BuildingPlanMeta> {
+    const key = buildingKeyOf(input.building);
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `INSERT INTO "BuildingPlan" ("id","building","buildingKey","contentType","data","width","height","updatedAt")
+         VALUES ($1,$2,$3,$4,$5,$6,$7,CURRENT_TIMESTAMP)
+         ON CONFLICT ("buildingKey") DO UPDATE SET "building" = EXCLUDED."building", "contentType" = EXCLUDED."contentType",
+           "data" = EXCLUDED."data", "width" = EXCLUDED."width", "height" = EXCLUDED."height", "updatedAt" = CURRENT_TIMESTAMP
+         RETURNING "id","building","width","height","updatedAt"`,
+        [randomUUID(), input.building.trim(), key, input.contentType, input.data, input.width, input.height]
+      );
+      return mapPlanRow(res.rows[0]);
+    }
+    const existing = buildingPlans.get(key);
+    const plan: StoredPlan = {
+      id: existing?.id ?? randomUUID(),
+      building: input.building.trim(),
+      buildingKey: key,
+      width: input.width,
+      height: input.height,
+      contentType: input.contentType,
+      data: input.data,
+      updatedAt: nowIso(),
+    };
+    buildingPlans.set(key, plan);
+    return planMeta(plan);
+  },
+
+  async getBuildingPlanImage(id: string): Promise<{ data: Buffer; contentType: string; updatedAt: string } | null> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT "data","contentType","updatedAt" FROM "BuildingPlan" WHERE "id" = $1`,
+        [id]
+      );
+      const row = res.rows[0];
+      return row
+        ? { data: row.data, contentType: String(row.contentType), updatedAt: new Date(row.updatedAt).toISOString() }
+        : null;
+    }
+    for (const p of buildingPlans.values()) {
+      if (p.id === id) return { data: p.data, contentType: p.contentType, updatedAt: p.updatedAt };
+    }
+    return null;
+  },
+
+  async deleteBuildingPlan(id: string): Promise<boolean> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(`DELETE FROM "BuildingPlan" WHERE "id" = $1`, [id]);
+      return (res.rowCount ?? 0) > 0;
+    }
+    for (const [key, p] of buildingPlans) {
+      if (p.id === id) {
+        buildingPlans.delete(key);
+        return true;
+      }
+    }
+    return false;
+  },
+
+  /** The room's building plan, and where the admin marked the room on it. */
+  async getPlanForPin(
+    pinId: string
+  ): Promise<{ plan: BuildingPlanMeta | null; mark: { x: number; y: number } | null }> {
+    let building: string | null = null;
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(`SELECT "building" FROM "Pin" WHERE "id" = $1`, [pinId]);
+      building = res.rows[0]?.building ?? null;
+    } else {
+      building = pins.get(pinId)?.building ?? null;
+    }
+    if (!building?.trim()) return { plan: null, mark: null };
+    const key = buildingKeyOf(building);
+    let plan: BuildingPlanMeta | null = null;
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT "id","building","width","height","updatedAt" FROM "BuildingPlan" WHERE "buildingKey" = $1`,
+        [key]
+      );
+      plan = res.rows[0] ? mapPlanRow(res.rows[0]) : null;
+    } else {
+      const p = buildingPlans.get(key);
+      plan = p ? planMeta(p) : null;
+    }
+    if (!plan) return { plan: null, mark: null };
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(`SELECT "x","y" FROM "PinPlanMark" WHERE "pinId" = $1`, [pinId]);
+      return { plan, mark: res.rows[0] ? { x: Number(res.rows[0].x), y: Number(res.rows[0].y) } : null };
+    }
+    return { plan, mark: pinPlanMarks.get(pinId) ?? null };
+  },
+
+  async setPinPlanMark(pinId: string, mark: { x: number; y: number } | null): Promise<void> {
+    if (isDatabaseConfigured()) {
+      if (!mark) {
+        await getPool().query(`DELETE FROM "PinPlanMark" WHERE "pinId" = $1`, [pinId]);
+        return;
+      }
+      await getPool().query(
+        `INSERT INTO "PinPlanMark" ("pinId","x","y","updatedAt") VALUES ($1,$2,$3,CURRENT_TIMESTAMP)
+         ON CONFLICT ("pinId") DO UPDATE SET "x" = EXCLUDED."x", "y" = EXCLUDED."y", "updatedAt" = CURRENT_TIMESTAMP`,
+        [pinId, mark.x, mark.y]
+      );
+      return;
+    }
+    if (mark) pinPlanMarks.set(pinId, mark);
+    else pinPlanMarks.delete(pinId);
+  },
+
+  async listGuideRuns(options: {
+    limit: number;
+    offset: number;
+    driverAccountId?: string;
+    pinId?: string;
+  }): Promise<{ runs: GuideRunSummary[]; total: number }> {
+    if (isDatabaseConfigured()) {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (options.driverAccountId) {
+        params.push(options.driverAccountId);
+        where.push(`r."driverAccountId" = $${params.length}`);
+      }
+      if (options.pinId) {
+        params.push(options.pinId);
+        where.push(`r."pinId" = $${params.length}`);
+      }
+      const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const total = await getPool().query(`SELECT COUNT(*)::int AS n FROM "GuideRun" r ${clause}`, params);
+      params.push(options.limit, options.offset);
+      const res = await getPool().query(
+        `SELECT r."id", r."driverAccountId", da."name" AS "driverName", r."pinId", r."pinName",
+                p."building", p."floor", r."startedAt", r."endedAt", r."endReason",
+                jsonb_array_length(r."fixes") AS "fixCount", jsonb_array_length(r."events") AS "eventCount",
+                COALESCE(m."sampleCount", 0) AS "motionSamples"
+         FROM "GuideRun" r
+         LEFT JOIN "DriverAccount" da ON da."id" = r."driverAccountId"
+         LEFT JOIN "Pin" p ON p."id" = r."pinId"
+         LEFT JOIN "GuideRunMotion" m ON m."runId" = r."id"
+         ${clause}
+         ORDER BY r."startedAt" DESC, r."id" ASC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      return { total: total.rows[0]?.n ?? 0, runs: res.rows.map(mapRunRow) };
+    }
+    const all = Array.from(guideRuns.values())
+      .filter(
+        (r) =>
+          (!options.driverAccountId || r.driverAccountId === options.driverAccountId) &&
+          (!options.pinId || r.pinId === options.pinId)
+      )
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || a.id.localeCompare(b.id));
+    return {
+      total: all.length,
+      runs: all.slice(options.offset, options.offset + options.limit).map(summarizeRun),
+    };
+  },
+
+  async getGuideRun(id: string): Promise<GuideRunDetail | null> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT r."id", r."driverAccountId", da."name" AS "driverName", r."pinId", r."pinName",
+                p."building", p."floor", r."startedAt", r."endedAt", r."endReason", r."fixes", r."events", r."device",
+                COALESCE(m."sampleCount", 0) AS "motionSamples"
+         FROM "GuideRun" r
+         LEFT JOIN "DriverAccount" da ON da."id" = r."driverAccountId"
+         LEFT JOIN "Pin" p ON p."id" = r."pinId"
+         LEFT JOIN "GuideRunMotion" m ON m."runId" = r."id"
+         WHERE r."id" = $1`,
+        [id]
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      const fixes = Array.isArray(row.fixes) ? row.fixes : [];
+      const events = Array.isArray(row.events) ? row.events : [];
+      return {
+        ...mapRunRow({ ...row, fixCount: fixes.length, eventCount: events.length }),
+        device: row.device != null ? String(row.device) : null,
+        fixes,
+        events,
+      };
+    }
+    const r = guideRuns.get(id);
+    return r ? { ...summarizeRun(r), device: r.device, fixes: r.fixes, events: r.events } : null;
+  },
+
+  async getGuideRunOwner(id: string): Promise<string | null> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(`SELECT "driverAccountId" FROM "GuideRun" WHERE "id" = $1`, [id]);
+      return res.rows[0]?.driverAccountId ?? null;
+    }
+    return guideRuns.get(id)?.driverAccountId ?? null;
+  },
+
+  /** One gzipped motion file per run. First upload wins. */
+  async saveGuideRunMotion(input: {
+    runId: string;
+    data: Buffer;
+    sampleCount: number;
+    headingApi: string | null;
+  }): Promise<{ created: boolean }> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `INSERT INTO "GuideRunMotion" ("runId","data","sampleCount","headingApi") VALUES ($1,$2,$3,$4)
+         ON CONFLICT ("runId") DO NOTHING RETURNING "runId"`,
+        [input.runId, input.data, input.sampleCount, input.headingApi]
+      );
+      return { created: (res.rowCount ?? 0) > 0 };
+    }
+    if (guideRunMotion.has(input.runId)) return { created: false };
+    guideRunMotion.set(input.runId, input);
+    return { created: true };
+  },
+
+  async getGuideRunMotion(runId: string): Promise<Buffer | null> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(`SELECT "data" FROM "GuideRunMotion" WHERE "runId" = $1`, [runId]);
+      return res.rows[0]?.data ?? null;
+    }
+    return guideRunMotion.get(runId)?.data ?? null;
+  },
+
+  /** First upload wins: a repeated run id returns the existing owner and stores nothing. */
+  async saveGuideRun(
+    run: GuideRunRecord
+  ): Promise<{ created: boolean; ownerId: string }> {
+    if (isDatabaseConfigured()) {
+      const pool = getPool();
+      const ins = await pool.query(
+        `INSERT INTO "GuideRun" ("id","driverAccountId","pinId","pinName","startedAt","endedAt","endReason","fixes","events","device")
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10)
+         ON CONFLICT ("id") DO NOTHING RETURNING "id"`,
+        [
+          run.id,
+          run.driverAccountId,
+          run.pinId,
+          run.pinName,
+          run.startedAt,
+          run.endedAt,
+          run.endReason,
+          JSON.stringify(run.fixes),
+          JSON.stringify(run.events),
+          run.device,
+        ]
+      );
+      if (ins.rowCount) return { created: true, ownerId: run.driverAccountId };
+      const existing = await pool.query(`SELECT "driverAccountId" FROM "GuideRun" WHERE "id" = $1`, [run.id]);
+      return { created: false, ownerId: existing.rows[0]?.driverAccountId ?? run.driverAccountId };
+    }
+    const existing = guideRuns.get(run.id);
+    if (existing) return { created: false, ownerId: existing.driverAccountId };
+    guideRuns.set(run.id, run);
+    return { created: true, ownerId: run.driverAccountId };
+  },
+
+  async createStepProposal(
+    input: Omit<StepProposalRecord, 'id' | 'status' | 'createdAt' | 'updatedAt'>
+  ): Promise<StepProposalRecord> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `INSERT INTO "StepProposal" ("id", "pinId", "stepKey", "isNewStep", "title", "photoKey", "photoContentType", "photoSize", "driverAccountId", "status", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         RETURNING ${PROPOSAL_COLUMNS}`,
+        [
+          randomUUID(),
+          input.pinId,
+          input.stepKey,
+          input.isNewStep,
+          input.title,
+          input.photoKey,
+          input.photoContentType,
+          input.photoSize,
+          input.driverAccountId,
+        ]
+      );
+      return mapProposalRow(res.rows[0]);
+    }
+
+    const ts = nowIso();
+    const record: StepProposalRecord = {
+      ...input,
+      id: randomUUID(),
+      status: 'pending',
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    stepProposals.set(record.id, record);
+    return record;
+  },
+
+  async getStepProposal(id: string): Promise<StepProposalRecord | undefined> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT ${PROPOSAL_COLUMNS} FROM "StepProposal" WHERE "id" = $1 LIMIT 1`,
+        [id]
+      );
+      return res.rows[0] ? mapProposalRow(res.rows[0]) : undefined;
+    }
+    return stepProposals.get(id);
+  },
+
+  async getStepProposalByPhotoKey(photoKey: string): Promise<StepProposalRecord | undefined> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `SELECT ${PROPOSAL_COLUMNS} FROM "StepProposal" WHERE "photoKey" = $1 LIMIT 1`,
+        [photoKey]
+      );
+      return res.rows[0] ? mapProposalRow(res.rows[0]) : undefined;
+    }
+    for (const proposal of stepProposals.values()) {
+      if (proposal.photoKey === photoKey) return proposal;
+    }
+    return undefined;
+  },
+
+  async countPendingStepProposals(driverAccountId: string): Promise<number> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM "StepProposal" WHERE "driverAccountId" = $1 AND "status" = 'pending'`,
+        [driverAccountId]
+      );
+      return Number(res.rows[0]?.n ?? 0);
+    }
+    let n = 0;
+    for (const p of stepProposals.values()) {
+      if (p.driverAccountId === driverAccountId && p.status === 'pending') n += 1;
+    }
+    return n;
+  },
+
+  async listStepProposals(options?: {
+    status?: StepProposalStatus;
+    pinId?: string;
+    driverAccountId?: string;
+    limit?: number;
+  }): Promise<StepProposalListItem[]> {
+    const limit = Math.min(Math.max(options?.limit ?? 200, 1), 500);
+    if (isDatabaseConfigured()) {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (options?.status) {
+        params.push(options.status);
+        where.push(`sp."status" = $${params.length}`);
+      }
+      if (options?.pinId) {
+        params.push(options.pinId);
+        where.push(`sp."pinId" = $${params.length}`);
+      }
+      if (options?.driverAccountId) {
+        params.push(options.driverAccountId);
+        where.push(`sp."driverAccountId" = $${params.length}`);
+      }
+      params.push(limit);
+      const res = await getPool().query(
+        `SELECT sp."id", sp."pinId", sp."stepKey", sp."isNewStep", sp."title", sp."photoKey",
+                sp."photoContentType", sp."photoSize", sp."driverAccountId", sp."status",
+                sp."createdAt", sp."updatedAt",
+                p."name" AS "pinName", p."building" AS "building", p."floor" AS "floor",
+                da."name" AS "driverName"
+         FROM "StepProposal" sp
+         JOIN "Pin" p ON p."id" = sp."pinId"
+         LEFT JOIN "DriverAccount" da ON da."id" = sp."driverAccountId"
+         ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+         ORDER BY sp."createdAt" ASC, sp."id" ASC
+         LIMIT $${params.length}`,
+        params
+      );
+      return res.rows.map((row) => ({
+        ...mapProposalRow(row),
+        pinName: String(row.pinName),
+        building: row.building != null ? String(row.building) : null,
+        floor: row.floor != null ? String(row.floor) : null,
+        driverName: row.driverName != null ? String(row.driverName) : null,
+      }));
+    }
+
+    return Array.from(stepProposals.values())
+      .filter(
+        (p) =>
+          (!options?.status || p.status === options.status) &&
+          (!options?.pinId || p.pinId === options.pinId) &&
+          (!options?.driverAccountId || p.driverAccountId === options.driverAccountId) &&
+          pins.has(p.pinId)
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .slice(0, limit)
+      .map((p) => {
+        const pin = pins.get(p.pinId)!;
+        return {
+          ...p,
+          pinName: pin.name,
+          building: pin.building,
+          floor: pin.floor,
+          driverName: p.driverAccountId
+            ? (driverUsers.get(p.driverAccountId)?.name ?? null)
+            : null,
+        };
+      });
+  },
+
+  async setStepProposalStatus(
+    id: string,
+    status: StepProposalStatus
+  ): Promise<StepProposalRecord | undefined> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `UPDATE "StepProposal" SET "status" = $2, "updatedAt" = CURRENT_TIMESTAMP
+         WHERE "id" = $1 RETURNING ${PROPOSAL_COLUMNS}`,
+        [id, status]
+      );
+      return res.rows[0] ? mapProposalRow(res.rows[0]) : undefined;
+    }
+    const existing = stepProposals.get(id);
+    if (!existing) return undefined;
+    const updated = { ...existing, status, updatedAt: nowIso() };
+    stepProposals.set(id, updated);
+    return updated;
+  },
+
+  /** Rejects every other pending change for the same step and returns them. */
+  async rejectOtherPendingProposals(
+    pinId: string,
+    stepKey: string,
+    exceptId: string
+  ): Promise<StepProposalRecord[]> {
+    if (isDatabaseConfigured()) {
+      const res = await getPool().query(
+        `UPDATE "StepProposal" SET "status" = 'rejected', "updatedAt" = CURRENT_TIMESTAMP
+         WHERE "pinId" = $1 AND "stepKey" = $2 AND "status" = 'pending' AND "id" <> $3
+         RETURNING ${PROPOSAL_COLUMNS}`,
+        [pinId, stepKey, exceptId]
+      );
+      return res.rows.map(mapProposalRow);
+    }
+    const rejected: StepProposalRecord[] = [];
+    for (const [id, p] of stepProposals) {
+      if (p.pinId === pinId && p.stepKey === stepKey && p.status === 'pending' && id !== exceptId) {
+        const updated = { ...p, status: 'rejected' as const, updatedAt: nowIso() };
+        stepProposals.set(id, updated);
+        rejected.push(updated);
+      }
+    }
+    return rejected;
+  },
+
+  deletePhotoBlob(key: string): void {
+    photoBlobs.delete(key);
   },
 
   async deleteStepPhoto(pinId: string, stepKey: string): Promise<string | null> {

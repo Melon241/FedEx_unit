@@ -11,6 +11,8 @@ import { listNearbyParking, type ParkingLot } from '../api/parking';
 import { reverseGeocode } from '../api/geocode';
 import type { HouseRecord, ZipAreaDef, ZipBounds } from '../api/houses';
 import { useLocation } from '../hooks/useLocation';
+import { useDeviceCompass } from '../hooks/useDeviceCompass';
+import { useWakeLock } from '../hooks/useWakeLock';
 import { distanceMeters, formatDistance, type Coords } from '../utils/geo';
 
 type Destination = {
@@ -27,6 +29,8 @@ type Draft = {
   name: string;
   notes: string;
   address: string;
+  building: string;
+  floor: string;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -71,10 +75,9 @@ const formatTimestamp = (value?: string) => {
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 };
 
-const createCircleMarkerElement = (label: string, className: string, title?: string) => {
+const createPinMarkerElement = (className: string, title?: string) => {
   const el = document.createElement('div');
   el.className = `map-pin ${className}`;
-  el.textContent = label;
   if (title) el.title = title;
   return el;
 };
@@ -85,6 +88,26 @@ const createParkingMarkerElement = (title: string) => {
   el.textContent = 'P';
   el.title = title;
   return el;
+};
+
+// House numbers are drawn as curb plates: a stretchable white (or yellow) tag behind the label.
+const addPlateImage = (map: maplibregl.Map, id: string, fill: string) => {
+  if (map.hasImage(id)) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 40;
+  canvas.height = 32;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 40, 32);
+  ctx.fillStyle = fill;
+  ctx.fillRect(3, 3, 34, 26);
+  map.addImage(id, ctx.getImageData(0, 0, 40, 32), {
+    pixelRatio: 2,
+    stretchX: [[8, 32]],
+    stretchY: [[8, 24]],
+    content: [4, 4, 36, 28],
+  });
 };
 
 const createUserMarkerElement = () => {
@@ -115,10 +138,18 @@ export const MapDisplay = ({
   onViewportChange,
   onRequestAdd,
 }: MapDisplayProps) => {
-  const { location, errorMsg: locationNotice } = useLocation();
+  const {
+    location,
+    errorMsg: locationNotice,
+    permissionState: locationPermission,
+    retryLocation,
+  } = useLocation();
   const [arrivalStatus, setArrivalStatus] = useState<string>('');
   const [compassEnabled, setCompassEnabled] = useState(false);
   const [trackingEnabled, setTrackingEnabled] = useState(false);
+  const { heading: deviceHeading, requestPermission: requestCompassPermission } =
+    useDeviceCompass(compassEnabled);
+  useWakeLock(trackingEnabled);
   const [isPinMode, setIsPinMode] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [geocoding, setGeocoding] = useState(false);
@@ -288,6 +319,8 @@ export const MapDisplay = ({
         name: '',
         notes: '',
         address: '',
+        building: '',
+        floor: '',
       });
       setGeocoding(true);
       const address = await reverseGeocode(coords.latitude, coords.longitude);
@@ -437,7 +470,7 @@ export const MapDisplay = ({
           type: 'fill',
           source: 'zip-zones-source',
           paint: {
-            'fill-color': ['case', ['boolean', ['get', 'active'], false], '#155724', '#64748b'],
+            'fill-color': ['case', ['boolean', ['get', 'active'], false], '#00573a', '#4b5563'],
             'fill-opacity': ['case', ['boolean', ['get', 'active'], false], 0.08, 0.02],
           },
         });
@@ -446,8 +479,8 @@ export const MapDisplay = ({
           type: 'line',
           source: 'zip-zones-source',
           paint: {
-            'line-color': ['case', ['boolean', ['get', 'active'], false], '#155724', '#64748b'],
-            'line-width': ['case', ['boolean', ['get', 'active'], false], 2.5, 1.5],
+            'line-color': ['case', ['boolean', ['get', 'active'], false], '#00573a', '#4b5563'],
+            'line-width': ['case', ['boolean', ['get', 'active'], false], 3.5, 1.5],
             'line-dasharray': [3, 2],
           },
         });
@@ -469,12 +502,15 @@ export const MapDisplay = ({
             'text-allow-overlap': true,
           },
           paint: {
-            'text-color': ['case', ['boolean', ['get', 'active'], false], '#155724', '#475569'],
+            'text-color': ['case', ['boolean', ['get', 'active'], false], '#00573a', '#374151'],
             'text-halo-color': '#ffffff',
             'text-halo-width': 2,
           },
         });
       }
+
+      addPlateImage(map, 'curb-plate', '#ffffff');
+      addPlateImage(map, 'curb-plate-target', '#ffc800');
 
       if (!map.getSource('zip-houses-source')) {
         map.addSource('zip-houses-source', {
@@ -487,9 +523,9 @@ export const MapDisplay = ({
           source: 'zip-houses-source',
           paint: {
             'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 8, 5],
-            'circle-color': ['case', ['boolean', ['get', 'selected'], false], '#ef6c00', '#155724'],
-            'circle-stroke-color': '#ffffff',
-            'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.5, 1.5],
+            'circle-color': ['case', ['boolean', ['get', 'selected'], false], '#ffc800', '#000000'],
+            'circle-stroke-color': ['case', ['boolean', ['get', 'selected'], false], '#000000', '#ffffff'],
+            'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 3, 2],
           },
         });
         map.addLayer({
@@ -499,15 +535,23 @@ export const MapDisplay = ({
           layout: {
             'text-field': ['get', 'housenumber'],
             'text-font': ['Noto Sans Bold'],
-            'text-size': ['case', ['boolean', ['get', 'selected'], false], 13, 11],
-            'text-offset': [0, 1.15],
+            'text-size': ['case', ['boolean', ['get', 'selected'], false], 17, 13],
+            'text-offset': [0, 0.9],
             'text-anchor': 'top',
             'text-allow-overlap': false,
+            'icon-image': [
+              'case',
+              ['boolean', ['get', 'selected'], false],
+              'curb-plate-target',
+              'curb-plate',
+            ],
+            'icon-text-fit': 'both',
+            'icon-text-fit-padding': [3, 6, 2, 6],
+            // Place the selected house first so its number is never dropped by collisions
+            'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 0, 1],
           },
           paint: {
-            'text-color': ['case', ['boolean', ['get', 'selected'], false], '#c2410c', '#155724'],
-            'text-halo-color': '#ffffff',
-            'text-halo-width': 2,
+            'text-color': '#000000',
           },
         });
       }
@@ -662,12 +706,13 @@ export const MapDisplay = ({
     const wasEnabled = prevCompassEnabledRef.current;
     prevCompassEnabledRef.current = compassEnabled;
     if (!map || (!compassEnabled && !wasEnabled)) return;
+    const activeHeading = deviceHeading ?? location?.coords.heading ?? null;
     map.easeTo({
       pitch: 0,
-      bearing: compassEnabled && location?.coords.heading != null ? location.coords.heading : 0,
+      bearing: compassEnabled && activeHeading != null ? activeHeading : 0,
       duration: 450,
     });
-  }, [compassEnabled, location?.coords.heading]);
+  }, [compassEnabled, deviceHeading, location?.coords.heading]);
 
   // Arrival checking and auto-follow user
   useEffect(() => {
@@ -745,12 +790,12 @@ export const MapDisplay = ({
     }
 
     if (destination && destination.entranceLat != null && destination.entranceLng != null) {
-      const destEl = createCircleMarkerElement('D', 'destination-pin', destination.name);
+      const destEl = createPinMarkerElement('destination-pin', destination.name);
       const destMarker = new maplibregl.Marker({ element: destEl, anchor: 'bottom' })
         .setLngLat([destination.entranceLng, destination.entranceLat])
         .addTo(map);
       if (destination.name) {
-        destMarker.setPopup(new maplibregl.Popup({ offset: 24 }).setText(destination.name));
+        destMarker.setPopup(new maplibregl.Popup({ offset: 46 }).setText(destination.name));
       }
       markersRef.current.push(destMarker);
     }
@@ -766,7 +811,7 @@ export const MapDisplay = ({
     }
 
     for (const pin of visiblePins) {
-      const pinEl = createCircleMarkerElement('P', 'saved-pin', pin.name);
+      const pinEl = createPinMarkerElement('saved-pin', pin.name);
       pinEl.addEventListener('click', (e) => {
         e.stopPropagation();
         lastMarkerPressAt.current = Date.now();
@@ -780,6 +825,8 @@ export const MapDisplay = ({
           name: pin.name,
           notes: pin.notes ?? '',
           address: pin.address ?? '',
+          building: pin.building ?? '',
+          floor: pin.floor ?? '',
           createdAt: pin.createdAt,
           updatedAt: pin.updatedAt,
         });
@@ -791,7 +838,7 @@ export const MapDisplay = ({
     }
 
     if (draft && !draft.id) {
-      const draftEl = createCircleMarkerElement('P', 'draft-pin', 'New pin');
+      const draftEl = createPinMarkerElement('draft-pin', 'New pin');
       const draftMarker = new maplibregl.Marker({ element: draftEl, anchor: 'bottom' })
         .setLngLat([draft.longitude, draft.latitude])
         .addTo(map);
@@ -843,7 +890,7 @@ export const MapDisplay = ({
     try {
       await onPinsChanged?.();
     } catch {
-      setError('Could not refresh saved pins. Is the server running?');
+      setError("Couldn't refresh saved pins. Check your connection.");
     }
   };
 
@@ -865,6 +912,9 @@ export const MapDisplay = ({
         name: trimmedName,
         notes: draft.notes.trim() || undefined,
         address: draft.address.trim() || undefined,
+        // Only admins set these; a driver's add request has no room fields
+        building: role === 'admin' ? draft.building.trim() : undefined,
+        floor: role === 'admin' ? draft.floor.trim() : undefined,
         latitude: draft.latitude,
         longitude: draft.longitude,
       };
@@ -875,7 +925,7 @@ export const MapDisplay = ({
           await onRequestAdd?.(input);
           setDraft(null);
           setIsPinMode(false);
-          setNotice('Your add-location request was sent to admin.');
+          setNotice('Add request sent to admin.');
         }
         return;
       }
@@ -887,11 +937,13 @@ export const MapDisplay = ({
         name: saved.name,
         notes: saved.notes ?? '',
         address: saved.address ?? '',
+        building: saved.building ?? '',
+        floor: saved.floor ?? '',
         createdAt: saved.createdAt,
         updatedAt: saved.updatedAt,
       });
       await refreshPins();
-      setNotice(draft.id ? 'Pin changes saved.' : 'Pin saved to database.');
+      setNotice(draft.id ? 'Pin changes saved.' : 'Pin saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save pin');
     } finally {
@@ -901,6 +953,10 @@ export const MapDisplay = ({
 
   const removeDraft = async () => {
     if (!draft?.id) return;
+    // Drivers only send a request; an admin delete is immediate, so ask first
+    if (role !== 'driver' && !window.confirm("Delete this pin and its photos? This can't be undone.")) {
+      return;
+    }
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -908,7 +964,7 @@ export const MapDisplay = ({
       if (role === 'driver') {
         await createDeleteRequest(draft.id);
         setDraft(null);
-        setNotice('Your delete-location request was sent to admin.');
+        setNotice('Delete request sent to admin.');
       } else {
         await deletePin(draft.id);
         setDraft(null);
@@ -929,6 +985,8 @@ export const MapDisplay = ({
       name: draft.name.trim() || 'Untitled pin',
       notes: draft.notes.trim() || null,
       address: draft.address.trim() || null,
+      building: draft.building.trim() || null,
+      floor: draft.floor.trim() || null,
       latitude: draft.latitude,
       longitude: draft.longitude,
       createdAt: draft.createdAt ?? '',
@@ -938,10 +996,14 @@ export const MapDisplay = ({
     onInspectPin?.(pin);
   };
 
+  const buildingNames = Array.from(
+    new Set(pins.map((p) => p.building).filter((b): b is string => Boolean(b)))
+  ).sort();
+
   if (!userCoords) {
     return (
-      <div className="map-container center-muted">
-        <div>Locating position…</div>
+      <div className="map-container map-locating center-muted" role="status">
+        <div>Finding your position…</div>
       </div>
     );
   }
@@ -955,44 +1017,85 @@ export const MapDisplay = ({
 
   return (
     <div className={`map-container ${isPinMode ? 'pin-mode-cursor' : ''}`}>
-      {arrivalStatus ? <div className="arrival-banner">{arrivalStatus}</div> : null}
-      {error && !draft ? <div className="map-error-banner">{error}</div> : null}
-      {notice && !draft ? <div className="map-notice-banner">{notice}</div> : null}
-      {locationNotice && !notice && !arrivalStatus ? (
-        <div className="map-location-hint">{locationNotice}</div>
-      ) : null}
+      <div className="map-stage">
+        <div className="map-notices">
+          {arrivalStatus ? (
+            <div className="arrival-banner" role="status">
+              {arrivalStatus}
+            </div>
+          ) : null}
+          {error && !draft ? (
+            <div className="map-error-banner" role="alert">
+              {error}
+            </div>
+          ) : null}
+          {notice && !draft ? (
+            <div className="map-notice-banner" role="status">
+              {notice}
+            </div>
+          ) : null}
+          {locationNotice && !notice && !arrivalStatus ? (
+            <div className="map-location-hint">
+              <span>{locationNotice}</span>
+              {locationPermission !== 'unsupported' ? (
+                <button type="button" onClick={retryLocation} className="retry-btn">
+                  Retry GPS
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {isPinMode && !draft ? (
+            <div className="pin-mode-hint" role="status">
+              Tap the map where the pin goes
+            </div>
+          ) : null}
+        </div>
 
-      <div ref={mapContainerRef} className="maplibre-host" />
+        <div ref={mapContainerRef} className="maplibre-host" />
 
-      {isPinMode && !draft ? (
-        <div className="pin-mode-hint">Click anywhere on the map to place a pin</div>
-      ) : null}
-
-      {!inspectionActive ? (
-        <div className="map-mode-toggle">
-          <button
-            type="button"
-            onClick={() => setTrackingEnabled((prev) => !prev)}
-            className={`toggle-btn ${trackingEnabled ? 'toggle-btn-active' : ''}`}
-          >
-            Follow
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCompassEnabled((prev) => !prev);
-              setIsPinMode(false);
-            }}
-            className={`toggle-btn ${compassEnabled ? 'toggle-btn-active' : ''}`}
-          >
-            Compass
+        <div className="map-view-controls">
+          {!inspectionActive ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setTrackingEnabled((prev) => !prev)}
+                className={`view-btn ${trackingEnabled ? 'view-btn-active' : ''}`}
+                aria-pressed={trackingEnabled}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3 19 20l-7-4-7 4Z" />
+                </svg>
+                Follow
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!compassEnabled) {
+                    await requestCompassPermission();
+                  }
+                  setCompassEnabled((prev) => !prev);
+                  setIsPinMode(false);
+                }}
+                className={`view-btn ${compassEnabled ? 'view-btn-active' : ''}`}
+                aria-pressed={compassEnabled}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="m15.5 8.5-2 5-5 2 2-5Z" />
+                </svg>
+                Compass
+              </button>
+            </>
+          ) : null}
+          <button type="button" onClick={recenterOnUser} className="view-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="6" />
+              <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+            </svg>
+            Recenter
           </button>
         </div>
-      ) : null}
-
-      <button type="button" onClick={recenterOnUser} className="recenter-btn">
-        Recenter
-      </button>
+      </div>
 
       <div className="bottom-controls">
         <button
@@ -1009,15 +1112,19 @@ export const MapDisplay = ({
           }}
           className={`control-btn ${isPinMode ? 'control-btn-active' : ''}`}
         >
-          {isPinMode ? 'Tap map (Cancel)' : 'Drop a pin'}
+          {isPinMode ? 'Cancel pin drop' : 'Drop a pin'}
         </button>
-        <button type="button" onClick={pinAtCurrentLocation} className="control-btn">
+        <button
+          type="button"
+          onClick={pinAtCurrentLocation}
+          className="control-btn control-btn-primary"
+        >
           Pin my location
         </button>
       </div>
 
       {draft ? (
-        <div className="modal-root" role="dialog" aria-modal="true">
+        <div className="modal-root" role="dialog" aria-modal="true" aria-labelledby="pin-sheet-title">
           <div
             className="modal-backdrop"
             onClick={() => {
@@ -1029,9 +1136,11 @@ export const MapDisplay = ({
           />
           <div className="modal-sheet">
             <div className="sheet-header">
-              <div className="sheet-title">{draft.id ? 'Edit pin' : 'New pin'}</div>
+              <div className="sheet-title" id="pin-sheet-title">
+                {draft.id ? 'Edit pin' : 'New pin'}
+              </div>
               <div className="sheet-subtitle">
-                {draft.id ? 'Saved to database' : 'Not saved yet'}
+                {draft.id ? 'Saved' : 'Not saved yet'}
               </div>
             </div>
 
@@ -1039,7 +1148,7 @@ export const MapDisplay = ({
             {notice && !error ? <div className="info-notice">{notice}</div> : null}
 
             <label className="sheet-label" htmlFor="pin-name">
-              Name *
+              Name (required)
             </label>
             <input
               ref={pinNameInputRef}
@@ -1047,7 +1156,7 @@ export const MapDisplay = ({
               className="sheet-input"
               required
               aria-required="true"
-              placeholder="Required (e.g. Front entrance)"
+              placeholder="e.g. Front entrance"
               value={draft.name}
               onChange={(e) => {
                 const value = e.target.value;
@@ -1069,13 +1178,61 @@ export const MapDisplay = ({
               }
             />
 
+            {role === 'admin' ? (
+              <div className="sheet-row">
+                <div className="sheet-col">
+                  <label className="sheet-label" htmlFor="pin-building">
+                    Building
+                  </label>
+                  <input
+                    id="pin-building"
+                    className="sheet-input"
+                    list="pin-building-names"
+                    placeholder="e.g. Building A"
+                    maxLength={80}
+                    value={draft.building}
+                    onChange={(e) =>
+                      setDraft((prev) => (prev ? { ...prev, building: e.target.value } : prev))
+                    }
+                  />
+                  <datalist id="pin-building-names">
+                    {buildingNames.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="sheet-col sheet-col-narrow">
+                  <label className="sheet-label" htmlFor="pin-floor">
+                    Floor
+                  </label>
+                  <input
+                    id="pin-floor"
+                    className="sheet-input"
+                    placeholder="e.g. 3"
+                    maxLength={20}
+                    value={draft.floor}
+                    onChange={(e) =>
+                      setDraft((prev) => (prev ? { ...prev, floor: e.target.value } : prev))
+                    }
+                  />
+                </div>
+              </div>
+            ) : draft.building ? (
+              <div className="info-box">
+                <div className="info-line">
+                  {draft.building}
+                  {draft.floor ? `, floor ${draft.floor}` : ''}
+                </div>
+              </div>
+            ) : null}
+
             <label className="sheet-label" htmlFor="pin-notes">
               Notes
             </label>
             <textarea
               id="pin-notes"
               className="sheet-input sheet-textarea"
-              placeholder="Add extra details about this pin"
+              placeholder="Gate code, which door, where to park"
               value={draft.notes}
               onChange={(e) =>
                 setDraft((prev) => (prev ? { ...prev, notes: e.target.value } : prev))
@@ -1110,7 +1267,7 @@ export const MapDisplay = ({
                 {saving
                   ? 'Saving…'
                   : role === 'driver'
-                    ? 'Request add location'
+                    ? 'Send add request'
                     : draft.id
                       ? 'Save changes'
                       : 'Save pin'}

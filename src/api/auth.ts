@@ -54,20 +54,6 @@ export const cacheDriverName = (name: string): string[] => {
   return next;
 };
 
-export const fetchDriverNameSuggestions = async (query: string): Promise<string[]> => {
-  try {
-    const res = await apiFetch(
-      `/api/auth/driver/suggestions?query=${encodeURIComponent(query.trim())}`
-    );
-    if (!res.ok) return [];
-    const data = ((await res.json().catch(() => ({}))) ?? {}) as { suggestions?: unknown };
-    if (!Array.isArray(data.suggestions)) return [];
-    return data.suggestions.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-  } catch {
-    return [];
-  }
-};
-
 export const saveSession = (session: AuthSession) => {
   setApiAuthToken(session.token);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
@@ -105,13 +91,13 @@ export const adminLogin = async (email: string, password: string): Promise<AuthS
   return data as unknown as AuthSession;
 };
 
-export const driverContinue = async (name: string): Promise<AuthSession> => {
+export const driverContinue = async (name: string, pin: string): Promise<AuthSession> => {
   const cleanName = name.trim().replace(/\s+/g, ' ');
   const data = await readJson(
     await apiFetch('/api/auth/driver', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: cleanName }),
+      body: JSON.stringify({ name: cleanName, pin }),
     })
   );
   const session = data as unknown as AuthSession;

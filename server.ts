@@ -30,18 +30,25 @@ import {
 } from './backend/controllers/pinController';
 import { searchParking } from './backend/controllers/parkingController';
 import {
+  approveStepProposal,
   confirmPhotoUpload,
   createPhotoUpload,
+  createStepProposal,
   deleteStepPhoto,
   getPinSteps,
+  getPrivatePhoto,
   getUploadedPhoto,
+  listStepProposals,
   putUploadedPhoto,
+  rejectStepProposal,
   savePinSteps,
 } from './backend/controllers/stepController';
 import {
   adminLogin,
+  createDriver,
   driverContinue,
-  driverSuggestions,
+  resetDriverPin,
+  revokeDriverPin,
   listDrivers,
   me,
 } from './backend/controllers/authController';
@@ -51,6 +58,24 @@ import {
   listLocationRequests,
   rejectLocationRequest,
 } from './backend/controllers/requestController';
+import {
+  clearPlanMark,
+  deletePlan,
+  getPinPlan,
+  getPlanImage,
+  listBuildings,
+  setPlanMark,
+  uploadPlan,
+} from './backend/controllers/planController';
+import {
+  downloadRunCsv,
+  downloadRunMotion,
+  getRun,
+  getTrackingConfig,
+  listRuns,
+  uploadRun,
+  uploadRunMotion,
+} from './backend/controllers/runController';
 import { checkDatabaseHealth, closeDatabase, isDatabaseConfigured } from './backend/db';
 import { closeR2 } from './backend/services/r2';
 import { ensureSeeded } from './backend/store';
@@ -80,7 +105,7 @@ const HOST =
   rawHost.includes('[')
     ? '0.0.0.0'
     : rawHost;
-const isProd = process.env.NODE_ENV === 'production';
+const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
 if (!Number.isInteger(PORT) || PORT <= 0) {
   throw new Error('PORT must be a positive integer');
@@ -223,7 +248,6 @@ const start = async () => {
       req.path === '/ready' ||
       req.path === '/auth/admin/login' ||
       req.path === '/auth/driver' ||
-      req.path === '/auth/driver/suggestions' ||
       req.path.startsWith('/uploads/')
     ) {
       next();
@@ -256,11 +280,26 @@ const start = async () => {
       handler: rateLimitHandler,
     })
   );
+  // A run carries a few thousand location points, so it gets a larger limit than the rest
+  app.use('/api/runs', express.json({ limit: '2mb' }));
   app.use(express.json({ limit: '64kb' }));
 
-  app.post('/api/auth/admin/login', asyncHandler(adminLogin));
-  app.post('/api/auth/driver', asyncHandler(driverContinue));
-  app.get('/api/auth/driver/suggestions', asyncHandler(driverSuggestions));
+  // Failed sign-ins only: 10 per 15 minutes from one address, and 10 against one driver name
+  const signInLimit = (keyGenerator?: Options['keyGenerator']) =>
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 10,
+      skipSuccessfulRequests: true,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: rateLimitHandler,
+      ...(keyGenerator ? { keyGenerator } : {}),
+    });
+  const driverNameKey = (req: Request) =>
+    String(req.body?.name ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 120);
+
+  app.post('/api/auth/admin/login', signInLimit(), asyncHandler(adminLogin));
+  app.post('/api/auth/driver', signInLimit(), signInLimit(driverNameKey), asyncHandler(driverContinue));
   app.get('/api/auth/me', requireAuth, asyncHandler(me));
 
   app.post('/api/detect-area', asyncHandler(detectArea));
@@ -281,10 +320,36 @@ const start = async () => {
   app.delete('/api/pins/:id', requireRole('admin'), asyncHandler(deletePin));
 
   app.get('/api/pins/:id/steps', asyncHandler(getPinSteps));
-  app.put('/api/pins/:id/steps', requireRole('admin', 'driver'), asyncHandler(savePinSteps));
+  app.get('/api/tracking/config', getTrackingConfig);
+  app.post('/api/runs', requireRole('driver'), asyncHandler(uploadRun));
+  app.post(
+    '/api/runs/:id/motion',
+    requireRole('driver'),
+    express.raw({ type: '*/*', limit: '12mb' }),
+    asyncHandler(uploadRunMotion)
+  );
+  app.get('/api/plans/:id/image', asyncHandler(getPlanImage));
+  app.get('/api/pins/:id/plan', asyncHandler(getPinPlan));
+  app.get('/api/admin/buildings', requireRole('admin'), asyncHandler(listBuildings));
+  app.put(
+    '/api/admin/plans',
+    requireRole('admin'),
+    express.raw({ type: ['image/jpeg', 'image/png', 'application/pdf', 'application/octet-stream'], limit: '4mb' }),
+    asyncHandler(uploadPlan)
+  );
+  app.delete('/api/admin/plans/:id', requireRole('admin'), asyncHandler(deletePlan));
+  app.put('/api/admin/pins/:id/plan-mark', requireRole('admin'), asyncHandler(setPlanMark));
+  app.delete('/api/admin/pins/:id/plan-mark', requireRole('admin'), asyncHandler(clearPlanMark));
+  app.get('/api/admin/runs', requireRole('admin'), asyncHandler(listRuns));
+  app.get('/api/admin/runs/:id', requireRole('admin'), asyncHandler(getRun));
+  app.get('/api/admin/runs/:id/csv', requireRole('admin'), asyncHandler(downloadRunCsv));
+  app.get('/api/admin/runs/:id/motion', requireRole('admin'), asyncHandler(downloadRunMotion));
+  app.put('/api/pins/:id/steps', requireRole('admin'), asyncHandler(savePinSteps));
   app.post('/api/pins/:id/photos/presign', requireRole('admin', 'driver'), asyncHandler(createPhotoUpload));
-  app.post('/api/pins/:id/photos', requireRole('admin', 'driver'), asyncHandler(confirmPhotoUpload));
-  app.delete('/api/pins/:id/photos/:stepKey', requireRole('admin', 'driver'), asyncHandler(deleteStepPhoto));
+  app.post('/api/pins/:id/photos', requireRole('admin'), asyncHandler(confirmPhotoUpload));
+  app.post('/api/pins/:id/proposals', requireRole('driver'), asyncHandler(createStepProposal));
+  app.get('/api/files/pins/:pinId/:fileName', asyncHandler(getPrivatePhoto));
+  app.delete('/api/pins/:id/photos/:stepKey', requireRole('admin'), asyncHandler(deleteStepPhoto));
 
   app.get('/api/requests', requireRole('admin'), asyncHandler(listLocationRequests));
   app.post('/api/requests', requireRole('driver', 'admin'), asyncHandler(createLocationRequest));
@@ -301,6 +366,12 @@ const start = async () => {
   });
 
   app.get('/api/admin/drivers', requireRole('admin'), asyncHandler(listDrivers));
+  app.get('/api/admin/step-proposals', requireRole('admin'), asyncHandler(listStepProposals));
+  app.post('/api/admin/step-proposals/:id/approve', requireRole('admin'), asyncHandler(approveStepProposal));
+  app.post('/api/admin/step-proposals/:id/reject', requireRole('admin'), asyncHandler(rejectStepProposal));
+  app.post('/api/admin/drivers', requireRole('admin'), asyncHandler(createDriver));
+  app.post('/api/admin/drivers/:id/pin', requireRole('admin'), asyncHandler(resetDriverPin));
+  app.delete('/api/admin/drivers/:id/pin', requireRole('admin'), asyncHandler(revokeDriverPin));
   app.get(
     '/api/admin/geo-metrics',
     requireRole('admin'),

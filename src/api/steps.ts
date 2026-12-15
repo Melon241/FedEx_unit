@@ -12,6 +12,26 @@ export type StepState = {
   stepOrder: string[];
 };
 
+/** A change a driver suggested that is waiting for an admin. */
+export type PendingChange = {
+  id: string;
+  stepKey: string;
+  isNewStep: boolean;
+  title: string | null;
+  photoUri: string | null;
+  createdAt: string;
+};
+
+export type ReviewItem = PendingChange & {
+  pinId: string;
+  pinName: string;
+  building: string | null;
+  floor: string | null;
+  driverName: string | null;
+  currentTitle: string | null;
+  currentPhotoUri: string | null;
+};
+
 export type PhotoUpload = {
   key: string;
   uploadUrl: string;
@@ -39,9 +59,53 @@ const readJson = async (res: FetchResult) => {
 const pathFor = (pinId: string, suffix: string) =>
   `/api/pins/${encodeURIComponent(pinId)}/${suffix}`;
 
-export const getStepState = async (pinId: string): Promise<StepState> => {
+export const getStepState = async (
+  pinId: string
+): Promise<{ state: StepState; pending: PendingChange[] }> => {
   const data = await readJson(await apiFetch(pathFor(pinId, 'steps')));
-  return (data.state as StepState) ?? { details: {}, customSteps: [], stepOrder: [] };
+  return {
+    state: (data.state as StepState) ?? { details: {}, customSteps: [], stepOrder: [] },
+    pending: Array.isArray(data.pending) ? (data.pending as PendingChange[]) : [],
+  };
+};
+
+export const createStepProposal = async (
+  pinId: string,
+  input: {
+    stepKey: string;
+    isNewStep?: boolean;
+    title?: string;
+    photoKey?: string;
+    contentType?: string;
+    size?: number;
+  }
+): Promise<PendingChange> => {
+  const data = await readJson(
+    await apiFetch(pathFor(pinId, 'proposals'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    })
+  );
+  return data.pending as PendingChange;
+};
+
+export const listReviewItems = async (): Promise<ReviewItem[]> => {
+  const data = await readJson(await apiFetch('/api/admin/step-proposals'));
+  return Array.isArray(data.proposals) ? (data.proposals as ReviewItem[]) : [];
+};
+
+export const approveReviewItem = async (id: string): Promise<{ rejectedOthers: number }> => {
+  const data = await readJson(
+    await apiFetch(`/api/admin/step-proposals/${encodeURIComponent(id)}/approve`, { method: 'POST' })
+  );
+  return { rejectedOthers: typeof data.rejectedOthers === 'number' ? data.rejectedOthers : 0 };
+};
+
+export const rejectReviewItem = async (id: string): Promise<void> => {
+  await readJson(
+    await apiFetch(`/api/admin/step-proposals/${encodeURIComponent(id)}/reject`, { method: 'POST' })
+  );
 };
 
 export const saveStepState = async (pinId: string, state: StepState): Promise<StepState> => {

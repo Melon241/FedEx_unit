@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Coords } from '../utils/geo';
 
 export type WebLocation = {
@@ -11,6 +11,8 @@ export type WebLocation = {
   isFallback: boolean;
 };
 
+export type LocationPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
+
 // Default coordinates in Woodland Hills (ZIP 91364/91367 area) when browser geolocation is blocked/unavailable.
 const FALLBACK_COORDS: Coords = {
   latitude: 34.1728,
@@ -20,6 +22,43 @@ const FALLBACK_COORDS: Coords = {
 export const useLocation = () => {
   const [location, setLocation] = useState<WebLocation | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [permissionState, setPermissionState] = useState<LocationPermissionState>(() =>
+    typeof navigator !== 'undefined' && 'geolocation' in navigator ? 'prompt' : 'unsupported'
+  );
+  const [watchAttempt, setWatchAttempt] = useState(0);
+
+  const retryLocation = useCallback(() => {
+    setWatchAttempt((prev) => prev + 1);
+  }, []);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
+    let active = true;
+    let permStatus: PermissionStatus | null = null;
+
+    const handleChange = () => {
+      if (!active || !permStatus) return;
+      setPermissionState(permStatus.state);
+      if (permStatus.state === 'granted') {
+        setWatchAttempt((prev) => prev + 1);
+      }
+    };
+
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((status) => {
+        if (!active) return;
+        permStatus = status;
+        setPermissionState(status.state);
+        status.addEventListener('change', handleChange);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+      permStatus?.removeEventListener('change', handleChange);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,6 +82,7 @@ export const useLocation = () => {
     };
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setPermissionState('unsupported');
       applyFallback('Browser geolocation unavailable; using default Woodland Hills area.');
       return;
     }
@@ -58,6 +98,7 @@ export const useLocation = () => {
           clearTimeout(fallbackTimer);
           fallbackTimer = null;
         }
+        setPermissionState('granted');
         setErrorMsg(null);
         setLocation({
           coords: {
@@ -69,12 +110,15 @@ export const useLocation = () => {
           isFallback: false,
         });
       },
-      () => {
+      (err) => {
         if (fallbackTimer) {
           clearTimeout(fallbackTimer);
           fallbackTimer = null;
         }
-        applyFallback('Location access denied or unavailable; using default area.');
+        if (err.code === err.PERMISSION_DENIED) {
+          setPermissionState('denied');
+        }
+        applyFallback("Can't get your location. Showing the default area.");
       },
       {
         enableHighAccuracy: true,
@@ -90,7 +134,7 @@ export const useLocation = () => {
         navigator.geolocation.clearWatch(watchId);
       }
     };
-  }, []);
+  }, [watchAttempt]);
 
-  return { location, errorMsg };
+  return { location, errorMsg, permissionState, retryLocation };
 };

@@ -11,6 +11,8 @@ import {
 const MAX_NAME_LENGTH = 120;
 const MAX_NOTES_LENGTH = 4000;
 const MAX_ADDRESS_LENGTH = 300;
+const MAX_BUILDING_LENGTH = 80;
+const MAX_FLOOR_LENGTH = 20;
 const MAX_QUERY_LENGTH = 120;
 
 const deletePhotoObjects = async (keys: string[]): Promise<void> => {
@@ -108,13 +110,15 @@ export const getPin = async (req: Request, res: Response) => {
 };
 
 export const createPin = async (req: Request, res: Response) => {
-  const { name, notes, address, latitude, longitude } = req.body ?? {};
+  const { name, notes, address, building, floor, latitude, longitude } = req.body ?? {};
 
   const lat = parseDecimal(latitude);
   const lng = parseDecimal(longitude);
   const cleanName = readBoundedString(name, MAX_NAME_LENGTH);
   const cleanNotes = readBoundedString(notes, MAX_NOTES_LENGTH);
   const cleanAddress = readBoundedString(address, MAX_ADDRESS_LENGTH);
+  const cleanBuilding = readBoundedString(building, MAX_BUILDING_LENGTH);
+  const cleanFloor = readBoundedString(floor, MAX_FLOOR_LENGTH);
 
   if (lat == null || lng == null) {
     return res.status(400).json({ error: 'latitude and longitude are required numbers' });
@@ -122,8 +126,8 @@ export const createPin = async (req: Request, res: Response) => {
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     return res.status(400).json({ error: 'Coordinates are out of range' });
   }
-  if (!cleanName.ok || !cleanNotes.ok || !cleanAddress.ok) {
-    return res.status(400).json({ error: 'name, notes or address is invalid' });
+  if (!cleanName.ok || !cleanNotes.ok || !cleanAddress.ok || !cleanBuilding.ok || !cleanFloor.ok) {
+    return res.status(400).json({ error: 'name, notes, address, building or floor is invalid' });
   }
   if (!cleanName.value) {
     return res.status(400).json({ error: 'Pin name is required' });
@@ -133,6 +137,8 @@ export const createPin = async (req: Request, res: Response) => {
     name: cleanName.value,
     notes: cleanNotes.value,
     address: cleanAddress.value,
+    building: cleanBuilding.value,
+    floor: cleanFloor.value,
     latitude: lat,
     longitude: lng,
   });
@@ -142,7 +148,7 @@ export const createPin = async (req: Request, res: Response) => {
 
 export const updatePin = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { name, notes, address, latitude, longitude } = req.body ?? {};
+  const { name, notes, address, building, floor, latitude, longitude } = req.body ?? {};
 
   const existing = await store.getPin(id);
   if (!existing) {
@@ -153,6 +159,8 @@ export const updatePin = async (req: Request, res: Response) => {
     name?: string;
     notes?: string | null;
     address?: string | null;
+    building?: string | null;
+    floor?: string | null;
     latitude?: number;
     longitude?: number;
   } = {};
@@ -173,6 +181,16 @@ export const updatePin = async (req: Request, res: Response) => {
     const cleanAddress = readBoundedString(address, MAX_ADDRESS_LENGTH);
     if (!cleanAddress.ok) return res.status(400).json({ error: 'Invalid address' });
     data.address = cleanAddress.value;
+  }
+  if (building !== undefined) {
+    const cleanBuilding = readBoundedString(building, MAX_BUILDING_LENGTH);
+    if (!cleanBuilding.ok) return res.status(400).json({ error: 'Invalid building' });
+    data.building = cleanBuilding.value;
+  }
+  if (floor !== undefined) {
+    const cleanFloor = readBoundedString(floor, MAX_FLOOR_LENGTH);
+    if (!cleanFloor.ok) return res.status(400).json({ error: 'Invalid floor' });
+    data.floor = cleanFloor.value;
   }
   if (latitude !== undefined) {
     const lat = parseDecimal(latitude);

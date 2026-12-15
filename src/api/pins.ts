@@ -5,6 +5,8 @@ export type Pin = {
   name: string;
   notes: string | null;
   address: string | null;
+  building: string | null;
+  floor: string | null;
   latitude: number;
   longitude: number;
   createdAt: string;
@@ -15,6 +17,8 @@ export type PinInput = {
   name: string;
   notes?: string;
   address?: string;
+  building?: string;
+  floor?: string;
   latitude: number;
   longitude: number;
 };

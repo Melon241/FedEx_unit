@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { randomUUID } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
 import { store } from '../store';
 import { parsePaginationParams, readBoundedString } from '../utils/validation';
 import { signAdminToken } from '../utils/auth';
@@ -25,29 +25,58 @@ export const adminLogin = async (req: Request, res: Response) => {
   });
 };
 
+const PIN_PATTERN = /^\d{6}$/;
+// Compared against when there is no account, so the response time does not reveal which names exist
+const NO_ACCOUNT_HASH = bcrypt.hashSync(randomUUID(), 10);
+
 export const driverContinue = async (req: Request, res: Response) => {
   const nameResult = readBoundedString(req.body?.name, 120);
-  const displayName = nameResult.value?.replace(/\s+/g, ' ').trim();
-  if (!nameResult.ok || !displayName) {
-    return res.status(400).json({ error: 'Name is required' });
+  const pinResult = readBoundedString(req.body?.pin, 12);
+  const name = nameResult.value?.replace(/\s+/g, ' ').trim();
+  if (!nameResult.ok || !name || !pinResult.ok || !pinResult.value) {
+    return res.status(400).json({ error: 'Name and PIN are required' });
+  }
+
+  const driver = await store.findDriverByName(name);
+  const matches = await bcrypt.compare(pinResult.value, driver?.pinHash || NO_ACCOUNT_HASH);
+  if (!driver?.pinHash || !PIN_PATTERN.test(pinResult.value) || !matches) {
+    return res.status(401).json({ error: 'Name or PIN is incorrect' });
   }
 
   const token = randomUUID();
-  const { driver, created } = await store.findOrCreateDriverSession(displayName, token);
-
-  return res.status(created ? 201 : 200).json({
-    token,
-    user: { role: 'driver', id: driver.id, name: driver.name },
-  });
+  await store.createDriverSession(driver, token);
+  return res.status(200).json({ token, user: { role: 'driver', id: driver.id, name: driver.name } });
 };
 
-export const driverSuggestions = async (req: Request, res: Response) => {
-  const queryResult = readBoundedString(req.query.query, 120);
-  if (!queryResult.ok) {
-    return res.status(400).json({ error: 'Invalid query parameter' });
+const newPin = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
+
+export const createDriver = async (req: Request, res: Response) => {
+  const nameResult = readBoundedString(req.body?.name, 120);
+  const name = nameResult.value?.replace(/\s+/g, ' ').trim();
+  if (!nameResult.ok || !name) {
+    return res.status(400).json({ error: 'Driver name is required' });
   }
-  const suggestions = await store.listDriverNameSuggestions(queryResult.value ?? '', 8);
-  return res.status(200).json({ suggestions });
+
+  const pin = newPin();
+  const driver = await store.createDriverWithPin(name, await bcrypt.hash(pin, 10));
+  if (driver === 'exists') {
+    return res.status(409).json({ error: 'That driver already has a PIN. Use New PIN to replace it.' });
+  }
+  // The PIN is only ever returned here; the server keeps its hash
+  return res.status(201).json({ driver: { id: driver.id, name: driver.name }, pin });
+};
+
+export const resetDriverPin = async (req: Request, res: Response) => {
+  const pin = newPin();
+  const driver = await store.setDriverPin(req.params.id, await bcrypt.hash(pin, 10));
+  if (!driver) return res.status(404).json({ error: 'Driver not found' });
+  return res.status(200).json({ driver: { id: driver.id, name: driver.name }, pin });
+};
+
+export const revokeDriverPin = async (req: Request, res: Response) => {
+  const driver = await store.setDriverPin(req.params.id, null);
+  if (!driver) return res.status(404).json({ error: 'Driver not found' });
+  return res.status(204).send();
 };
 
 export const me = async (req: Request, res: Response) => {

@@ -146,6 +146,7 @@ export const ensureDatabaseSchema = async (): Promise<void> => {
         "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CONSTRAINT "DriverAccount_pkey" PRIMARY KEY ("id")
       );
+      ALTER TABLE "DriverAccount" ADD COLUMN IF NOT EXISTS "pinHash" TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS "DriverAccount_normalizedName_key" ON "DriverAccount"("normalizedName");
       CREATE INDEX IF NOT EXISTS "DriverAccount_updatedAt_idx" ON "DriverAccount"("updatedAt");
 
@@ -176,6 +177,8 @@ export const ensureDatabaseSchema = async (): Promise<void> => {
         "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
         CONSTRAINT "Pin_pkey" PRIMARY KEY ("id")
       );
+      ALTER TABLE "Pin" ADD COLUMN IF NOT EXISTS "building" TEXT;
+      ALTER TABLE "Pin" ADD COLUMN IF NOT EXISTS "floor" TEXT;
       CREATE INDEX IF NOT EXISTS "Pin_createdAt_idx" ON "Pin"("createdAt");
       CREATE INDEX IF NOT EXISTS "Pin_lat_lng_idx" ON "Pin"("latitude", "longitude");
 
@@ -229,6 +232,76 @@ export const ensureDatabaseSchema = async (): Promise<void> => {
       CREATE UNIQUE INDEX IF NOT EXISTS "StepPhoto_objectKey_key" ON "StepPhoto"("objectKey");
       CREATE UNIQUE INDEX IF NOT EXISTS "StepPhoto_pinId_stepKey_key" ON "StepPhoto"("pinId", "stepKey");
       CREATE INDEX IF NOT EXISTS "StepPhoto_pinId_idx" ON "StepPhoto"("pinId");
+
+      CREATE TABLE IF NOT EXISTS "StepProposal" (
+        "id" TEXT NOT NULL,
+        "pinId" TEXT NOT NULL,
+        "stepKey" TEXT NOT NULL,
+        "isNewStep" BOOLEAN NOT NULL DEFAULT false,
+        "title" TEXT,
+        "photoKey" TEXT,
+        "photoContentType" TEXT,
+        "photoSize" INTEGER,
+        "driverAccountId" TEXT,
+        "status" TEXT NOT NULL DEFAULT 'pending',
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "StepProposal_pkey" PRIMARY KEY ("id"),
+        CONSTRAINT "StepProposal_pinId_fkey" FOREIGN KEY ("pinId") REFERENCES "Pin"("id") ON DELETE CASCADE ON UPDATE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "StepProposal_status_createdAt_idx" ON "StepProposal"("status", "createdAt");
+      CREATE INDEX IF NOT EXISTS "StepProposal_pinId_stepKey_idx" ON "StepProposal"("pinId", "stepKey");
+      CREATE UNIQUE INDEX IF NOT EXISTS "StepProposal_photoKey_key" ON "StepProposal"("photoKey") WHERE "photoKey" IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS "GuideRun" (
+        "id" TEXT NOT NULL,
+        "driverAccountId" TEXT NOT NULL,
+        "pinId" TEXT,
+        "pinName" TEXT NOT NULL,
+        "startedAt" TIMESTAMP(3) NOT NULL,
+        "endedAt" TIMESTAMP(3) NOT NULL,
+        "endReason" TEXT NOT NULL,
+        "fixes" JSONB NOT NULL DEFAULT '[]',
+        "events" JSONB NOT NULL DEFAULT '[]',
+        "device" TEXT,
+        "receivedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "GuideRun_pkey" PRIMARY KEY ("id"),
+        CONSTRAINT "GuideRun_pinId_fkey" FOREIGN KEY ("pinId") REFERENCES "Pin"("id") ON DELETE SET NULL ON UPDATE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "GuideRun_driver_startedAt_idx" ON "GuideRun"("driverAccountId", "startedAt");
+      CREATE INDEX IF NOT EXISTS "GuideRun_pinId_idx" ON "GuideRun"("pinId");
+
+      CREATE TABLE IF NOT EXISTS "GuideRunMotion" (
+        "runId" TEXT NOT NULL,
+        "data" BYTEA NOT NULL,
+        "sampleCount" INTEGER NOT NULL,
+        "headingApi" TEXT,
+        "receivedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "GuideRunMotion_pkey" PRIMARY KEY ("runId"),
+        CONSTRAINT "GuideRunMotion_runId_fkey" FOREIGN KEY ("runId") REFERENCES "GuideRun"("id") ON DELETE CASCADE ON UPDATE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS "BuildingPlan" (
+        "id" TEXT NOT NULL,
+        "building" TEXT NOT NULL,
+        "buildingKey" TEXT NOT NULL,
+        "contentType" TEXT NOT NULL,
+        "data" BYTEA NOT NULL,
+        "width" INTEGER NOT NULL,
+        "height" INTEGER NOT NULL,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "BuildingPlan_pkey" PRIMARY KEY ("id")
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS "BuildingPlan_buildingKey_key" ON "BuildingPlan"("buildingKey");
+
+      CREATE TABLE IF NOT EXISTS "PinPlanMark" (
+        "pinId" TEXT NOT NULL,
+        "x" DOUBLE PRECISION NOT NULL,
+        "y" DOUBLE PRECISION NOT NULL,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "PinPlanMark_pkey" PRIMARY KEY ("pinId"),
+        CONSTRAINT "PinPlanMark_pinId_fkey" FOREIGN KEY ("pinId") REFERENCES "Pin"("id") ON DELETE CASCADE ON UPDATE CASCADE
+      );
 
       CREATE TABLE IF NOT EXISTS "ZipArea" (
         "id" TEXT NOT NULL,

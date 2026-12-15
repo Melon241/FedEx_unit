@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from '../hooks/useLocation';
 import { usePinStepDetails } from '../hooks/usePinStepDetails';
+import { AuthImage } from '../components/AuthImage';
+import { PinPlanCard } from '../components/PinPlanCard';
 import { bearingDegrees, cardinalDirection, distanceMeters, formatDistance } from '../utils/geo';
 import type { Pin } from '../api/pins';
 import { createDeleteRequest } from '../api/requests';
@@ -18,6 +20,7 @@ type Step = {
 };
 
 const ARRIVAL_RADIUS_METERS = 20;
+const NEW_STEP_TARGET = '__new-step__';
 
 export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) => {
   const { location, errorMsg } = useLocation();
@@ -36,7 +39,10 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
     removeStep,
     uploadPhotoFile,
     removePhoto,
-  } = usePinStepDetails(pin.id);
+    pending,
+    suggestChange,
+  } = usePinStepDetails(pin.id, role);
+  const isDriver = role === 'driver';
 
   const [pendingStep, setPendingStep] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -46,6 +52,11 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
   const [photoViewerOpen, setPhotoViewerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetStepRef = useRef<string | null>(null);
+  const [titleDrafts, setTitleDrafts] = useState<Record<string, string>>({});
+  const [newStepTitle, setNewStepTitle] = useState('');
+  const [newStepPhoto, setNewStepPhoto] = useState<File | null>(null);
+  const [sending, setSending] = useState(false);
+  const [changeNotice, setChangeNotice] = useState<string | null>(null);
 
   const coords = { latitude: pin.latitude, longitude: pin.longitude };
   const userCoords = location
@@ -127,6 +138,44 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
     setActivePhotoStep(clamped);
   };
 
+  const sendTitle = async (stepKey: string) => {
+    const title = (titleDrafts[stepKey] ?? '').trim();
+    if (!title) return;
+    setSending(true);
+    setPhotoError(null);
+    try {
+      await suggestChange({ stepKey, title });
+      setTitleDrafts((prev) => {
+        const next = { ...prev };
+        delete next[stepKey];
+        return next;
+      });
+      setChangeNotice('Text sent to the admin for approval.');
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Could not send the change.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendNewStep = async () => {
+    const title = newStepTitle.trim();
+    if (!title) return;
+    setSending(true);
+    setPhotoError(null);
+    try {
+      const stepKey = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await suggestChange({ stepKey, isNewStep: true, title, photo: newStepPhoto ?? undefined });
+      setNewStepTitle('');
+      setNewStepPhoto(null);
+      setChangeNotice('New step sent to the admin for approval.');
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Could not send the step.');
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleAddStep = () => {
     const key = addStep();
     setNewStepKey(key);
@@ -147,10 +196,20 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
     const stepKey = uploadTargetStepRef.current;
     if (!file || !stepKey) return;
 
+    if (stepKey === NEW_STEP_TARGET) {
+      setNewStepPhoto(file);
+      return;
+    }
+
     setPendingStep(stepKey);
     setPhotoError(null);
     try {
-      await uploadPhotoFile(stepKey, file);
+      if (isDriver) {
+        await suggestChange({ stepKey, photo: file });
+        setChangeNotice('Photo sent to the admin for approval. Others still see the current one.');
+      } else {
+        await uploadPhotoFile(stepKey, file);
+      }
     } catch (err) {
       setPhotoError(err instanceof Error ? err.message : 'Could not upload the photo.');
     } finally {
@@ -161,6 +220,8 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
   const cameraBusy = pendingStep != null;
   const activeStep = steps[activePhotoStep] ?? steps[0];
   const activePhotoUri = activeStep ? getPhotoUri(activeStep.key) : undefined;
+  const pendingForActive = activeStep ? pending.filter((p) => p.stepKey === activeStep.key) : [];
+  const newStepsWaiting = pending.filter((p) => p.isNewStep);
 
   return (
     <div className="detail-container">
@@ -207,11 +268,13 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
               }}
               className="request-delete-btn"
             >
-              Request delete location
+              Request pin deletion
             </button>
           ) : null}
           {statusNotice ? <div className="info-notice">{statusNotice}</div> : null}
         </div>
+
+        <PinPlanCard pinId={pin.id} role={role} />
 
         <div className="detail-card summary-card">
           <div className="detail-section-title">From your location</div>
@@ -234,12 +297,15 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
           </div>
         </div>
         <div className="steps-hint">
-          Use Previous/Next or click Photo on any step. Reorder steps below.
+          {isDriver
+            ? 'Tap Photo on a step to see its picture. Your changes are sent to an admin, and others see them once approved.'
+            : 'Tap Photo on a step to see its picture. Use the arrows to reorder.'}
         </div>
 
         {photoError || stepsError ? (
           <div className="error-banner">{photoError ?? stepsError}</div>
         ) : null}
+        {changeNotice ? <div className="info-notice">{changeNotice}</div> : null}
 
         <div className="detail-card">
           <div className="carousel-nav-row">
@@ -270,7 +336,7 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
               className="photo-preview-btn"
               onClick={() => setPhotoViewerOpen(true)}
             >
-              <img
+              <AuthImage
                 src={activePhotoUri}
                 alt={`Step ${activePhotoStep + 1}`}
                 className="step-photo"
@@ -283,7 +349,7 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
               disabled={cameraBusy || !ready || !activeStep}
               className="photo-placeholder"
             >
-              {pendingStep === activeStep?.key ? 'Uploading…' : 'Upload / Take picture'}
+              {pendingStep === activeStep?.key ? 'Uploading…' : 'Add a photo of this step'}
             </button>
           )}
 
@@ -294,6 +360,19 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
             </div>
           </div>
 
+          {pendingForActive.length > 0 ? (
+            <div className="pending-note" role="status">
+              {pendingForActive.some((p) => p.photoUri)
+                ? 'Your new photo is waiting for approval. Others still see the current one.'
+                : 'Your change is waiting for approval.'}
+              {pendingForActive.map((p) =>
+                p.photoUri ? (
+                  <AuthImage key={p.id} src={p.photoUri} alt="Your photo, waiting" className="pending-thumb" />
+                ) : null
+              )}
+            </div>
+          ) : null}
+
           <div className="photo-actions">
             <button
               type="button"
@@ -303,18 +382,26 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
             >
               {pendingStep === activeStep?.key
                 ? 'Uploading…'
-                : activePhotoUri
-                  ? 'Retake / Replace picture'
-                  : 'Take / Upload picture'}
+                : isDriver
+                  ? activePhotoUri
+                    ? 'Suggest a new photo'
+                    : 'Suggest a photo'
+                  : activePhotoUri
+                    ? 'Replace photo'
+                    : 'Take or upload photo'}
             </button>
-            {activePhotoUri && activeStep ? (
+            {activePhotoUri && activeStep && !isDriver ? (
               <button
                 type="button"
-                onClick={() => removePhoto(activeStep.key)}
+                onClick={() => {
+                  if (window.confirm("Remove this photo? This can't be undone.")) {
+                    void removePhoto(activeStep.key);
+                  }
+                }}
                 disabled={cameraBusy || !ready}
                 className="photo-action-btn remove-photo-btn"
               >
-                Remove
+                Remove photo
               </button>
             ) : null}
           </div>
@@ -329,23 +416,40 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
             >
               <div className="step-header">
                 <div className="step-number">{index + 1}</div>
-                <input
-                  type="text"
-                  className="step-title-input"
-                  value={getTitle(step.key, step.title)}
-                  onChange={(e) => setTitle(step.key, e.target.value)}
-                  onFocus={() => scrollToStep(index)}
-                  onBlur={() => {
-                    if (!getTitle(step.key, step.title).trim()) resetTitle(step.key);
-                    if (newStepKey === step.key) setNewStepKey(null);
-                  }}
-                  disabled={!ready}
-                  autoFocus={step.key === newStepKey}
-                  placeholder="Step title"
-                  aria-label={`Title for step ${index + 1}`}
-                />
+{isDriver ? (
+                  <input
+                    type="text"
+                    className="step-title-input"
+                    value={titleDrafts[step.key] ?? getTitle(step.key, step.title)}
+                    onChange={(e) =>
+                      setTitleDrafts((prev) => ({ ...prev, [step.key]: e.target.value }))
+                    }
+                    onFocus={() => scrollToStep(index)}
+                    disabled={!ready || sending}
+                    maxLength={200}
+                    aria-label={`Text for step ${index + 1}`}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    className="step-title-input"
+                    value={getTitle(step.key, step.title)}
+                    onChange={(e) => setTitle(step.key, e.target.value)}
+                    onFocus={() => scrollToStep(index)}
+                    onBlur={() => {
+                      if (!getTitle(step.key, step.title).trim()) resetTitle(step.key);
+                      if (newStepKey === step.key) setNewStepKey(null);
+                    }}
+                    disabled={!ready}
+                    autoFocus={step.key === newStepKey}
+                    placeholder="Step title"
+                    aria-label={`Title for step ${index + 1}`}
+                  />
+                )}
               </div>
               <div className="step-controls">
+                {!isDriver ? (
+                  <>
                 <button
                   type="button"
                   onClick={() => {
@@ -354,6 +458,7 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
                   }}
                   disabled={!ready || index === 0}
                   className="step-control-btn"
+                  aria-label={`Move step ${index + 1} up`}
                 >
                   ↑
                 </button>
@@ -365,9 +470,12 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
                   }}
                   disabled={!ready || index === steps.length - 1}
                   className="step-control-btn"
+                  aria-label={`Move step ${index + 1} down`}
                 >
                   ↓
                 </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => scrollToStep(index)}
@@ -375,28 +483,86 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
                 >
                   Photo
                 </button>
-                {step.custom ? (
+                {step.custom && !isDriver ? (
                   <button
                     type="button"
-                    onClick={() => removeStep(step.key)}
+                    onClick={() => {
+                        if (window.confirm("Remove this step and its photo? This can't be undone.")) {
+                          void removeStep(step.key);
+                        }
+                      }}
                     className="step-control-btn remove-step-btn"
                   >
-                    Remove
+                    Remove step
                   </button>
                 ) : null}
               </div>
+              {isDriver &&
+              titleDrafts[step.key] !== undefined &&
+              titleDrafts[step.key].trim() !== getTitle(step.key, step.title).trim() ? (
+                <button
+                  type="button"
+                  className="send-change-btn"
+                  disabled={sending || !titleDrafts[step.key].trim()}
+                  onClick={() => void sendTitle(step.key)}
+                >
+                  Send text for approval
+                </button>
+              ) : null}
             </div>
           );
         })}
 
-        <button
-          type="button"
-          onClick={handleAddStep}
-          disabled={!ready}
-          className="add-step-btn"
-        >
-          + Add step
-        </button>
+        {isDriver ? (
+          <div className="detail-card">
+            <div className="detail-section-title">Suggest a new step</div>
+            <input
+              type="text"
+              className="step-title-input"
+              placeholder="Describe the step"
+              aria-label="Text for a new step"
+              value={newStepTitle}
+              maxLength={200}
+              disabled={!ready || sending}
+              onChange={(e) => setNewStepTitle(e.target.value)}
+            />
+            <div className="photo-actions">
+              <button
+                type="button"
+                className="photo-action-btn"
+                disabled={!ready || sending}
+                onClick={() => triggerPhotoUpload(NEW_STEP_TARGET)}
+              >
+                {newStepPhoto ? 'Photo added. Change it' : 'Add a photo (optional)'}
+              </button>
+              <button
+                type="button"
+                className="photo-action-btn send-change-btn"
+                disabled={!ready || sending || !newStepTitle.trim()}
+                onClick={() => void sendNewStep()}
+              >
+                {sending ? 'Sending…' : 'Send for approval'}
+              </button>
+            </div>
+            {newStepsWaiting.map((p) => (
+              <div key={p.id} className="pending-note" role="status">
+                Waiting for approval: {p.title}
+                {p.photoUri ? (
+                  <AuthImage src={p.photoUri} alt="Your photo, waiting" className="pending-thumb" />
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleAddStep}
+            disabled={!ready}
+            className="add-step-btn"
+          >
+            + Add step
+          </button>
+        )}
 
         <div className="detail-disclaimer">
           Steps are estimated from your current position and compass bearing. They do not include
@@ -423,13 +589,14 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
             <button
               type="button"
               className="viewer-nav-btn"
+              aria-label="Previous step"
               disabled={activePhotoStep <= 0}
               onClick={() => scrollToStep(activePhotoStep - 1)}
             >
               ‹
             </button>
             {activePhotoUri ? (
-              <img
+              <AuthImage
                 src={activePhotoUri}
                 alt={`Full screen step ${activePhotoStep + 1}`}
                 className="viewer-photo"
@@ -440,6 +607,7 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
             <button
               type="button"
               className="viewer-nav-btn"
+              aria-label="Next step"
               disabled={activePhotoStep >= steps.length - 1}
               onClick={() => scrollToStep(activePhotoStep + 1)}
             >

@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapDisplay } from './components/MapDisplay';
 import { PinDetailScreen } from './screens/PinDetailScreen';
+import { GuideScreen } from './screens/GuideScreen';
+import { clearGuideCache } from './utils/guideCache';
+import { startUploadQueue } from './utils/runTracker';
 import { LoginScreen } from './screens/LoginScreen';
 import { AdminScreen } from './screens/AdminScreen';
+import { ZipSelect } from './components/ZipSelect';
 import { apiFetch } from './api/client';
 import { geocodeQuery, type GeocodeResult } from './api/geocode';
 import { listHouses, type HouseRecord, type ZipAreaDef, type ZipBounds } from './api/houses';
@@ -60,9 +64,12 @@ export default function App() {
   const [selectedDestination, setSelectedDestination] = useState<Building | null>(null);
   const [selectedPin, setSelectedPin] = useState<Pin | null>(null);
   const [inspectedPin, setInspectedPin] = useState<Pin | null>(null);
+  const [guidePin, setGuidePin] = useState<Pin | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingDestinations, setLoadingDestinations] = useState(true);
   const [showAddressLookup, setShowAddressLookup] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [adminAddressQuery, setAdminAddressQuery] = useState('');
   const [adminLookupBusy, setAdminLookupBusy] = useState(false);
   const [adminLookupError, setAdminLookupError] = useState<string | null>(null);
@@ -124,6 +131,13 @@ export default function App() {
       console.warn('Could not load areas and house numbers', err);
     }
   }, [session]);
+
+  // Send any saved route recordings now, when signal returns, and every minute
+  const driverIdForUpload = session?.user.role === 'driver' ? session.user.id : null;
+  useEffect(() => {
+    if (!driverIdForUpload) return;
+    return startUploadQueue(driverIdForUpload);
+  }, [driverIdForUpload]);
 
   useEffect(() => {
     if (!session) return;
@@ -307,10 +321,25 @@ export default function App() {
     );
   }, [pins, searchedPins, normalizedQuery]);
 
+  // The menu only slides over the map on narrow screens; on wide ones it is always showing
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+    menuButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenu();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [closeMenu, menuOpen]);
+
   if (!authReady) {
     return (
-      <div className="loading-screen">
-        <div className="loading-text">Loading...</div>
+      <div className="loading-screen" role="status">
+        <div className="loading-text">Loading…</div>
       </div>
     );
   }
@@ -323,8 +352,8 @@ export default function App() {
           saveSession(s);
           setSession(s);
         }}
-        onDriverContinue={async (name) => {
-          const s = await driverContinue(name);
+        onDriverContinue={async (name, pin) => {
+          const s = await driverContinue(name, pin);
           saveSession(s);
           setSession(s);
         }}
@@ -345,44 +374,123 @@ export default function App() {
   }
 
   const showResults = normalizedQuery.length > 0;
+  const zipOptions = areas.map((area) => {
+    const zip = zipAreas.find((z) => z.id === area.id);
+    const detail = zip
+      ? [area.name.includes(zip.zipCode) ? '' : zip.zipCode, [zip.city, zip.state].filter(Boolean).join(', ')]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
+    return { id: area.id, name: area.name, detail };
+  });
 
   return (
     <div className="app-container">
       <div className="search-container">
         <div className="top-bar">
-          <div className="role-text">
-            {session.user.role === 'driver' ? `Driver: ${session.user.name}` : ''}
-          </div>
-          <div className="top-actions">
-            <button
-              type="button"
-              className={`small-btn ${showAddressLookup ? 'small-btn-active' : ''}`}
-              onClick={() => {
-                setShowAddressLookup((prev) => !prev);
-                setAdminLookupError(null);
-              }}
-            >
-              Find Address
-            </button>
-            {session.user.role === 'admin' ? (
-              <button type="button" className="small-btn" onClick={() => setShowAdmin(true)}>
-                Manage
-              </button>
+          <button
+            ref={menuButtonRef}
+            type="button"
+            className="small-btn menu-btn"
+            onClick={() => setMenuOpen(true)}
+            aria-expanded={menuOpen}
+            aria-controls="side-bar"
+          >
+            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+              <path d="M2 4h14M2 9h14M2 14h14" stroke="currentColor" strokeWidth="2.5" />
+            </svg>
+            Menu
+          </button>
+
+          <div className="search-input-wrap">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search house #, name, or street"
+              aria-label="Search saved pins"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              autoComplete="off"
+              enterKeyHint="search"
+            />
+            {showResults ? (
+              <div className="results-dropdown">
+                {loadingDestinations && pins.length === 0 ? (
+                  <div className="dropdown-empty">Loading pins…</div>
+                ) : loadError && pins.length === 0 ? (
+                  <div className="dropdown-error">{loadError}</div>
+                ) : searchResults.length > 0 ? (
+                  searchResults.map((pin) => (
+                    <button
+                      key={`pin:${pin.id}`}
+                      type="button"
+                      className="result-item"
+                      onClick={() => {
+                        setSelectedPin(pin);
+                        setSelectedDestination(null);
+                        setSearchQuery('');
+                      }}
+                    >
+                      <div className="result-title">{pin.name}</div>
+                      {pin.building || pin.address || pin.notes ? (
+                        <div className="result-subtitle">
+                          {pin.building
+                            ? `${pin.building}${pin.floor ? `, floor ${pin.floor}` : ''}`
+                            : pin.address || pin.notes}
+                        </div>
+                      ) : null}
+                    </button>
+                  ))
+                ) : (
+                  <div className="dropdown-empty">No pins match. Try a house number or street name.</div>
+                )}
+              </div>
             ) : null}
-            <button
-              type="button"
-              className="small-btn"
-              onClick={() => {
-                clearSession();
-                setSession(null);
-                setShowAdmin(false);
-                setShowAddressLookup(false);
-              }}
-            >
-              Sign out
-            </button>
           </div>
         </div>
+
+        {menuOpen ? (
+          <div className="side-backdrop" onClick={closeMenu} aria-hidden="true" />
+        ) : null}
+
+        <aside id="side-bar" className={`side-bar ${menuOpen ? 'side-bar-open' : ''}`} aria-label="Menu">
+          <div className="side-head">
+            <div className="role-text">
+              {session.user.role === 'driver' ? `Driver: ${session.user.name}` : 'Admin'}
+            </div>
+            <button type="button" className="small-btn side-close" onClick={closeMenu}>
+              Close
+            </button>
+          </div>
+
+          {areas.length > 0 ? (
+            <ZipSelect
+              options={zipOptions}
+              selectedId={selectedAreaId}
+              onSelect={(id) => {
+                setSelectedAreaId(id);
+                setSelectedDestination(null);
+                setSelectedPin(null);
+                setSearchQuery('');
+                const building = destinations.find((d) => d.id === `zip-${id}`);
+                if (building) setSelectedDestination(building);
+                else pendingAreaFocus.current = id;
+                closeMenu();
+              }}
+            />
+          ) : null}
+
+          <button
+            type="button"
+            className={`small-btn ${showAddressLookup ? 'small-btn-active' : ''}`}
+            onClick={() => {
+              setShowAddressLookup((prev) => !prev);
+              setAdminLookupError(null);
+            }}
+            aria-expanded={showAddressLookup}
+          >
+            Find address
+          </button>
 
         {showAddressLookup ? (
           <div className="admin-address-panel">
@@ -390,16 +498,22 @@ export default function App() {
               <input
                 type="text"
                 className="search-input admin-address-input"
-                placeholder="Enter specific address to locate on map..."
+                placeholder="Address or house number"
+                aria-label="Address or house number to find on the map"
                 value={adminAddressQuery}
                 onChange={(e) => setAdminAddressQuery(e.target.value)}
                 autoFocus
+                enterKeyHint="search"
               />
               <button type="submit" className="admin-query-btn" disabled={adminLookupBusy}>
-                {adminLookupBusy ? 'Finding…' : 'Find on Map'}
+                {adminLookupBusy ? 'Finding…' : 'Find on map'}
               </button>
             </form>
-            {adminLookupError ? <div className="admin-lookup-error">{adminLookupError}</div> : null}
+            {adminLookupError ? (
+              <div className="admin-lookup-error" role="alert">
+                {adminLookupError}
+              </div>
+            ) : null}
             {adminLookupResults.length > 0 ? (
               <div className="admin-lookup-results">
                 {adminLookupResults.map((item) => {
@@ -412,6 +526,7 @@ export default function App() {
                       onClick={() => {
                         setSelectedDestination(item);
                         setSelectedPin(null);
+                        closeMenu();
                       }}
                     >
                       <div className="result-title">{item.name}</div>
@@ -424,84 +539,58 @@ export default function App() {
           </div>
         ) : null}
 
-        <div className="area-row">
-          {areas.map((area) => {
-            const active = area.id === selectedAreaId;
-            return (
+          <div className="side-footer">
+            {session.user.role === 'admin' ? (
               <button
-                key={area.id}
                 type="button"
-                className={`area-chip ${active ? 'area-chip-active' : ''}`}
+                className="small-btn"
                 onClick={() => {
-                  setSelectedAreaId(area.id);
-                  setSelectedDestination(null);
-                  setSelectedPin(null);
-                  setSearchQuery('');
-                  const building = destinations.find((d) => d.id === `zip-${area.id}`);
-                  if (building) setSelectedDestination(building);
-                  else pendingAreaFocus.current = area.id;
+                  setMenuOpen(false);
+                  setShowAdmin(true);
                 }}
               >
-                {area.name}
+                Manage
               </button>
-            );
-          })}
-        </div>
-
-        <div className="search-input-wrap">
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search pins by house #, name, or address..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            autoComplete="off"
-          />
-          {showResults ? (
-            <div className="results-dropdown">
-              {loadingDestinations && pins.length === 0 ? (
-                <div className="dropdown-empty">Loading pins…</div>
-              ) : loadError && pins.length === 0 ? (
-                <div className="dropdown-error">{loadError}</div>
-              ) : searchResults.length > 0 ? (
-                searchResults.map((pin) => (
-                  <button
-                    key={`pin:${pin.id}`}
-                    type="button"
-                    className="result-item"
-                    onClick={() => {
-                      setSelectedPin(pin);
-                      setSelectedDestination(null);
-                      setSearchQuery('');
-                    }}
-                  >
-                    <div className="result-title">📍 {pin.name}</div>
-                    {pin.address || pin.notes ? (
-                      <div className="result-subtitle">{pin.address || pin.notes}</div>
-                    ) : null}
-                  </button>
-                ))
-              ) : (
-                <div className="dropdown-empty">No matching pins found</div>
-              )}
-            </div>
-          ) : null}
-        </div>
+            ) : null}
+            <button
+              type="button"
+              className="small-btn"
+              onClick={() => {
+                clearSession();
+                void clearGuideCache();
+                setSession(null);
+                setShowAdmin(false);
+                setShowAddressLookup(false);
+                setMenuOpen(false);
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        </aside>
       </div>
 
       {selectedDestination || selectedPin ? (
         <div className="info-banner">
           <div className="info-banner-text">
-            Target: {selectedDestination?.name ?? selectedPin?.name}
+            <span className="info-banner-kicker">Target</span>
+            <strong className="info-banner-name">
+              {selectedDestination?.name ?? selectedPin?.name}
+            </strong>
           </div>
           <div className="info-banner-actions">
             {selectedPin ? (
               <button
                 type="button"
-                className="banner-btn"
+                className="banner-btn banner-btn-primary"
                 onClick={() => setInspectedPin(selectedPin)}
               >
                 Steps &amp; Photos
+              </button>
+            ) : null}
+            {selectedPin ? (
+              <button type="button" className="banner-btn" onClick={() => setGuidePin(selectedPin)}>
+                Guide me
               </button>
             ) : null}
             <button
@@ -539,6 +628,17 @@ export default function App() {
           await createAddRequest(input);
         }}
       />
+
+      {guidePin ? (
+        <div className="detail-overlay">
+          <GuideScreen
+            key={guidePin.id}
+            pin={guidePin}
+            driverId={session.user.role === 'driver' ? session.user.id : null}
+            onClose={() => setGuidePin(null)}
+          />
+        </div>
+      ) : null}
 
       {inspectedPin ? (
         <div className="detail-overlay">

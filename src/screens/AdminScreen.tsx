@@ -6,12 +6,25 @@ import {
   updateArea,
   type ZipAreaDef,
 } from '../api/houses';
+import { AuthImage } from '../components/AuthImage';
+import { RunsSection } from '../components/RunsSection';
+import { PlansSection } from '../components/PlansSection';
+import {
+  approveReviewItem,
+  listReviewItems,
+  rejectReviewItem,
+  type ReviewItem,
+} from '../api/steps';
 import {
   approveRequest,
+  createDriver,
   listDriversPage,
   listRequestsPage,
   rejectRequest,
+  resetDriverPin,
+  revokeDriverPin,
   type DriverSummary,
+  type IssuedPin,
   type LocationRequest,
 } from '../api/requests';
 
@@ -22,9 +35,15 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
   const [requestsTotal, setRequestsTotal] = useState(0);
   const [requestsHasMore, setRequestsHasMore] = useState(false);
 
+  const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+
   const [drivers, setDrivers] = useState<DriverSummary[]>([]);
   const [driversTotal, setDriversTotal] = useState(0);
   const [driversHasMore, setDriversHasMore] = useState(false);
+
+  const [newDriverName, setNewDriverName] = useState('');
+  const [issuedPin, setIssuedPin] = useState<IssuedPin | null>(null);
+  const [savingDriver, setSavingDriver] = useState(false);
 
   const [areas, setAreas] = useState<ZipAreaDef[]>([]);
   const [areasTotal, setAreasTotal] = useState(0);
@@ -44,11 +63,20 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      const [reqPage, drvPage, areaPage] = await Promise.all([
+      const [reqPage, drvPage, areaPage, review] = await Promise.all([
         listRequestsPage({ limit: PAGE_SIZE, offset: 0 }),
         listDriversPage({ limit: PAGE_SIZE, offset: 0 }),
         listAreasPage({ includeInactive: true, limit: PAGE_SIZE, offset: 0 }),
+        listReviewItems(),
       ]);
+      setReviewItems(
+        [...review].sort(
+          (a, b) =>
+            a.pinName.localeCompare(b.pinName) ||
+            a.stepKey.localeCompare(b.stepKey) ||
+            a.createdAt.localeCompare(b.createdAt)
+        )
+      );
       setRequests(reqPage.requests);
       setRequestsTotal(reqPage.total);
       setRequestsHasMore(reqPage.hasMore);
@@ -109,6 +137,34 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const driverAction = async (fn: () => Promise<void>) => {
+    setSavingDriver(true);
+    setError(null);
+    try {
+      await fn();
+      const page = await listDriversPage({ limit: Math.max(PAGE_SIZE, drivers.length + 1), offset: 0 });
+      setDrivers(page.drivers);
+      setDriversTotal(page.total);
+      setDriversHasMore(page.hasMore);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed';
+      setError(message);
+      window.alert(message);
+    } finally {
+      setSavingDriver(false);
+    }
+  };
+
+  const handleAddDriver = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newDriverName.trim();
+    if (!name) return;
+    void driverAction(async () => {
+      setIssuedPin(await createDriver(name));
+      setNewDriverName('');
+    });
+  };
+
   const loadMoreRequests = async () => {
     setLoadingMore('requests');
     try {
@@ -158,61 +214,77 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
   return (
     <div className="admin-container">
       <div className="admin-header">
-        <h2 className="admin-title">Admin Management</h2>
+        <h2 className="admin-title">Manage</h2>
         <button type="button" onClick={onClose} className="admin-close-btn">
-          Close
+          Back to map
         </button>
       </div>
-      {error ? <div className="error-banner">{error}</div> : null}
+      {error ? (
+        <div className="error-banner" role="alert">
+          {error}
+        </div>
+      ) : null}
       {loading ? (
-        <div className="center-muted">Loading...</div>
+        <div className="center-muted" role="status">
+          Loading…
+        </div>
       ) : (
         <div className="admin-scroll">
-          <div className="admin-section">Service Areas ({areasTotal})</div>
+          <div className="admin-section">Service areas ({areasTotal})</div>
           <form className="admin-card admin-zip-form" onSubmit={(e) => void handleAddZip(e)}>
             <div className="admin-zip-grid">
-              <input
-                type="text"
-                className="sheet-input"
-                placeholder="ZIP code * (e.g. 90210)"
-                value={newZipCode}
-                onChange={(e) => setNewZipCode(e.target.value)}
-                required
-              />
-              <input
-                type="text"
-                className="sheet-input"
-                placeholder="City (optional)"
-                value={newCity}
-                onChange={(e) => setNewCity(e.target.value)}
-              />
-              <input
-                type="text"
-                className="sheet-input"
-                placeholder="State (optional)"
-                value={newState}
-                onChange={(e) => setNewState(e.target.value)}
-              />
-              <input
-                type="text"
-                className="sheet-input"
-                placeholder="Display label (optional)"
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
-              />
+              <label className="admin-field">
+                ZIP code
+                <input
+                  type="text"
+                  className="sheet-input"
+                  value={newZipCode}
+                  onChange={(e) => setNewZipCode(e.target.value)}
+                  inputMode="numeric" autoComplete="off" required
+                />
+              </label>
+              <label className="admin-field">
+                City (optional)
+                <input
+                  type="text"
+                  className="sheet-input"
+                  value={newCity}
+                  onChange={(e) => setNewCity(e.target.value)}
+                  autoCapitalize="words"
+                />
+              </label>
+              <label className="admin-field">
+                State (optional)
+                <input
+                  type="text"
+                  className="sheet-input"
+                  value={newState}
+                  onChange={(e) => setNewState(e.target.value)}
+                  autoCapitalize="characters"
+                />
+              </label>
+              <label className="admin-field">
+                Display label (optional)
+                <input
+                  type="text"
+                  className="sheet-input"
+                  value={newLabel}
+                  onChange={(e) => setNewLabel(e.target.value)}
+                />
+              </label>
             </div>
             <button
               type="submit"
               className="admin-btn admin-approve admin-zip-submit"
               disabled={savingArea}
             >
-              {savingArea ? 'Adding ZIP Area…' : 'Add ZIP Area'}
+              {savingArea ? 'Adding ZIP area…' : 'Add ZIP area'}
             </button>
           </form>
 
           {areas.length === 0 ? (
             <div className="admin-card">
-              <div className="admin-meta">No service areas configured yet.</div>
+              <div className="admin-meta">No service areas yet. Add a ZIP code above.</div>
             </div>
           ) : (
             areas.map((area) => (
@@ -246,9 +318,13 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
                   <button
                     type="button"
                     className="admin-btn admin-reject"
-                    onClick={() => void act(() => deleteArea(area.id))}
+                    onClick={() => {
+                      if (window.confirm(`Remove ${area.name}? This can't be undone.`)) {
+                        void act(() => deleteArea(area.id));
+                      }
+                    }}
                   >
-                    Remove
+                    Remove area
                   </button>
                 </div>
               </div>
@@ -265,16 +341,101 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
             </button>
           ) : null}
 
-          <div className="admin-section">Location Requests ({requestsTotal})</div>
+          <div className="admin-section">Step changes waiting ({reviewItems.length})</div>
+          {reviewItems.length === 0 ? (
+            <div className="admin-card">
+              <div className="admin-meta">
+                Nothing waiting. Drivers' suggested photos and text show up here.
+              </div>
+            </div>
+          ) : (
+            reviewItems.map((item) => {
+              const rivals = reviewItems.filter(
+                (o) => o.pinId === item.pinId && o.stepKey === item.stepKey
+              ).length;
+              return (
+                <div key={item.id} className="admin-card">
+                  <div className="admin-area-header">
+                    <div className="admin-name">{item.pinName}</div>
+                    <span className="admin-status admin-status-pending">
+                      {item.isNewStep ? 'new step' : 'change'}
+                    </span>
+                  </div>
+                  {item.building ? (
+                    <div className="admin-meta">
+                      {item.building}
+                      {item.floor ? `, floor ${item.floor}` : ''}
+                    </div>
+                  ) : null}
+                  <div className="admin-meta">From {item.driverName ?? 'a driver'}</div>
+                  {rivals > 1 ? (
+                    <div className="admin-meta">
+                      {rivals} suggestions for this step. Approving one rejects the others.
+                    </div>
+                  ) : null}
+                  {item.title ? (
+                    <div className="review-block">
+                      <div className="review-label">Suggested text</div>
+                      <div>{item.title}</div>
+                      {!item.isNewStep ? (
+                        <div className="admin-meta">Now: {item.currentTitle ?? 'no saved text'}</div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {item.photoUri ? (
+                    <div className="review-block">
+                      <div className="review-label">Suggested photo</div>
+                      <AuthImage src={item.photoUri} alt="Suggested photo" className="review-photo" />
+                      {item.currentPhotoUri ? (
+                        <>
+                          <div className="review-label">Photo now</div>
+                          <AuthImage src={item.currentPhotoUri} alt="Current photo" className="review-photo" />
+                        </>
+                      ) : (
+                        <div className="admin-meta">No photo yet for this step.</div>
+                      )}
+                    </div>
+                  ) : null}
+                  <div className="admin-row">
+                    <button
+                      type="button"
+                      className="admin-btn admin-approve"
+                      onClick={() => void act(async () => void (await approveReviewItem(item.id)))}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="admin-btn admin-reject"
+                      onClick={() => void act(() => rejectReviewItem(item.id))}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          <PlansSection />
+
+          <RunsSection />
+
+          <div className="admin-section">Location requests ({requestsTotal})</div>
           {requests.length === 0 ? (
             <div className="admin-card">
-              <div className="admin-meta">No location requests yet.</div>
+              <div className="admin-meta">
+                No requests yet. Drivers' add and delete requests show up here.
+              </div>
             </div>
           ) : (
             requests.map((item) => (
               <div key={item.id} className="admin-card">
-                <div className="admin-name">
-                  {item.type.toUpperCase()} - {item.status}
+                <div className="admin-area-header">
+                  <div className="admin-name">
+                    {item.type === 'add' ? 'Add pin' : 'Delete pin'}
+                  </div>
+                  <span className={`admin-status admin-status-${item.status}`}>{item.status}</span>
                 </div>
                 <div className="admin-meta">By {item.requestedBy}</div>
                 <div className="admin-meta">{item.name ?? item.pinId ?? ''}</div>
@@ -315,15 +476,82 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
           ) : null}
 
           <div className="admin-section">Drivers ({driversTotal})</div>
+          <form className="admin-card" onSubmit={handleAddDriver}>
+            <label className="admin-field">
+              New driver's name
+              <input
+                type="text"
+                className="sheet-input"
+                value={newDriverName}
+                onChange={(e) => setNewDriverName(e.target.value)}
+                autoCapitalize="words"
+                autoComplete="off"
+                maxLength={120}
+                required
+              />
+            </label>
+            <button type="submit" className="admin-btn admin-approve admin-zip-submit" disabled={savingDriver}>
+              Add driver
+            </button>
+          </form>
+
+          {issuedPin ? (
+            <div
+              className="admin-card admin-pin-card"
+              role="status"
+              ref={(el) => el?.scrollIntoView({ block: 'nearest' })}
+            >
+              <div className="admin-name">PIN for {issuedPin.driver.name}</div>
+              <div className="admin-pin">{issuedPin.pin}</div>
+              <div className="admin-meta">Give it to the driver now. It won't be shown again.</div>
+              <div className="admin-row">
+                <button type="button" className="admin-btn admin-secondary-btn" onClick={() => setIssuedPin(null)}>
+                  Done
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {drivers.length === 0 ? (
             <div className="admin-card">
-              <div className="admin-meta">No driver sessions yet.</div>
+              <div className="admin-meta">No drivers yet. Add one above to get a PIN.</div>
             </div>
           ) : (
             drivers.map((d) => (
               <div key={d.id} className="admin-card">
                 <div className="admin-name">{d.name}</div>
-                <div className="admin-meta">{new Date(d.createdAt).toLocaleString()}</div>
+                <div className="admin-meta">{d.hasPin ? 'Can sign in' : "No PIN, can't sign in"}</div>
+                <div className="admin-row">
+                  <button
+                    type="button"
+                    className="admin-btn admin-secondary-btn"
+                    disabled={savingDriver}
+                    onClick={() => {
+                      if (!d.hasPin || window.confirm(`Replace the PIN for ${d.name}? The old one stops working.`)) {
+                        void driverAction(async () => setIssuedPin(await resetDriverPin(d.id)));
+                      }
+                    }}
+                  >
+                    New PIN
+                  </button>
+                  {d.hasPin ? (
+                    <button
+                      type="button"
+                      className="admin-btn admin-reject"
+                      disabled={savingDriver}
+                      onClick={() => {
+                        if (window.confirm(`Remove access for ${d.name}? They are signed out right away.`)) {
+                          void driverAction(async () => {
+                            await revokeDriverPin(d.id);
+                            setIssuedPin(null);
+                          });
+                        }
+                      }}
+                    >
+                      Remove access
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ))
           )}

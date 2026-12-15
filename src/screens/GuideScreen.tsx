@@ -1,0 +1,414 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Pin } from '../api/pins';
+import { apiFetchBlob } from '../api/client';
+import { getStepState, type StepState } from '../api/steps';
+import { AuthImage } from '../components/AuthImage';
+import { getTrackingConfig, type TrackingConfig } from '../api/runs';
+import { requestMotionPermission } from '../utils/motionLogger';
+import { startRun, type ActiveRun, type EndReason, type StartFailure } from '../utils/runTracker';
+import { getPinPlan, type PlanInfo, type PlanMark } from '../api/plans';
+import { PlanView } from '../components/PlanView';
+import { loadGuidePlan, saveGuidePlan, loadGuideState, loadPhoto, saveGuideState, savePhoto } from '../utils/guideCache';
+
+type GuideStep = { key: string; title: string; photoUri: string | null };
+type Phase = 'loading' | 'ready' | 'consent' | 'guide' | 'failed';
+
+const consentKey = (driverId: string) => `tracking-consent-v1:${driverId}`;
+const readConsent = (driverId: string): 'yes' | 'no' | null => {
+  const v = localStorage.getItem(consentKey(driverId));
+  return v === 'yes' || v === 'no' ? v : null;
+};
+
+const formatStopDate = (iso: string) => {
+  const d = new Date(`${iso}T12:00:00Z`);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+};
+
+const failureText: Record<StartFailure, string> = {
+  denied: 'Location is blocked for this app, so nothing is recorded.',
+  no_gps: 'No GPS signal yet, so nothing is recorded.',
+  too_far: 'You are more than 1.5 km from this room, so nothing is recorded.',
+  no_storage: 'This phone cannot save the recording, so nothing is recorded.',
+};
+const endText: Partial<Record<EndReason, string>> = {
+  left_area: 'Recording stopped: you left the 1.5 km area.',
+  time_limit: 'Recording stopped: the 3-hour limit was reached.',
+};
+
+const SWIPE_PX = 60;
+
+/** Saved steps only: custom steps, plus any built-in step the admin gave text or a photo. */
+const savedSteps = (state: StepState): GuideStep[] => {
+  const keys: string[] = [];
+  for (const key of [...state.stepOrder, ...state.customSteps, ...Object.keys(state.details)]) {
+    if (!keys.includes(key)) keys.push(key);
+  }
+  const steps: GuideStep[] = [];
+  for (const key of keys) {
+    const detail = state.details[key];
+    const title = detail?.title?.trim() ?? '';
+    const photoUri = detail?.photoUri ?? null;
+    if (!state.customSteps.includes(key) && !title && !photoUri) continue;
+    steps.push({ key, title, photoUri });
+  }
+  return steps;
+};
+
+export function GuideScreen({
+  pin,
+  driverId,
+  onClose,
+}: {
+  pin: Pin;
+  /** Set for drivers only. Admins can try the guide without anything being recorded. */
+  driverId?: string | null;
+  onClose: () => void;
+}) {
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [steps, setSteps] = useState<GuideStep[]>([]);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [offlineCopy, setOfflineCopy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [index, setIndex] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const touchStartX = useRef<number | null>(null);
+  const [plan, setPlan] = useState<{ plan: PlanInfo; mark: PlanMark | null } | null>(null);
+  const [showPlan, setShowPlan] = useState(false);
+  const runRef = useRef<ActiveRun | null>(null);
+  const stepsRef = useRef<GuideStep[]>([]);
+  const [config, setConfig] = useState<TrackingConfig | null>(null);
+  const [consent, setConsent] = useState<'yes' | 'no' | null>(driverId ? readConsent(driverId) : null);
+  const [recording, setRecording] = useState(false);
+  const [motionOn, setMotionOn] = useState(false);
+  const [trackNote, setTrackNote] = useState<string | null>(null);
+  const trackingOffered = !!driverId && !!config?.active;
+
+  useEffect(() => {
+    if (!driverId) return;
+    getTrackingConfig().then(setConfig).catch(() => setConfig(null));
+  }, [driverId]);
+
+  // Leaving the guide any other way still ends the recording
+  useEffect(
+    () => () => {
+      void runRef.current?.stop('closed');
+    },
+    []
+  );
+
+  const beginGuide = useCallback(
+    async (allowed: boolean, motionAsk: Promise<boolean> | null) => {
+      setPhase('guide');
+      setIndex(0);
+      setTrackNote(null);
+      if (!allowed || !driverId || !config) return;
+      const motionAllowed = motionAsk ? await motionAsk : false;
+      const started = await startRun({
+        pin,
+        driverId,
+        radiusMeters: config.radiusMeters,
+        motionAllowed,
+        onEnded: (reason) => {
+          runRef.current = null;
+          setRecording(false);
+          setTrackNote(endText[reason] ?? null);
+        },
+      });
+      if (!started.ok) {
+        setTrackNote(failureText[started.reason]);
+        return;
+      }
+      runRef.current = started.run;
+      setMotionOn(started.motionOn);
+      setRecording(true);
+      const first = stepsRef.current[0];
+      if (first) started.run.logStep(0, first.key, null, null);
+    },
+    [config, driverId, pin]
+  );
+
+  const pressStart = () => {
+    if (trackingOffered && consent === null) {
+      setPhase('consent');
+      return;
+    }
+    const record = trackingOffered && consent === 'yes';
+    // The motion prompt on iPhone only works inside this tap, so ask before anything else
+    void beginGuide(record, record ? requestMotionPermission() : null);
+  };
+
+  const answerConsent = (yes: boolean) => {
+    if (driverId) localStorage.setItem(consentKey(driverId), yes ? 'yes' : 'no');
+    setConsent(yes ? 'yes' : 'no');
+    void beginGuide(yes, yes ? requestMotionPermission() : null);
+  };
+
+  // Load every step and photo up front so the guide keeps working without signal
+  useEffect(() => {
+    let cancelled = false;
+    setPhase('loading');
+    setError(null);
+
+    const run = async () => {
+      let state: StepState | null = null;
+      let fromPhone = false;
+      try {
+        state = (await getStepState(pin.id)).state;
+        await saveGuideState(pin.id, state);
+      } catch {
+        state = await loadGuideState(pin.id);
+        fromPhone = state !== null;
+      }
+      if (!state) throw new Error('Could not load this room. Check your signal and try again.');
+
+      // The floor plan is optional: a missing or failed plan never blocks the steps
+      let planInfo: { plan: PlanInfo | null; mark: PlanMark | null } | null = null;
+      try {
+        planInfo = await getPinPlan(pin.id);
+        await saveGuidePlan(pin.id, planInfo);
+        if (planInfo.plan && !(await loadPhoto(planInfo.plan.imageUrl))) {
+          await savePhoto(planInfo.plan.imageUrl, await apiFetchBlob(planInfo.plan.imageUrl));
+        }
+      } catch {
+        planInfo = await loadGuidePlan<{ plan: PlanInfo | null; mark: PlanMark | null }>(pin.id);
+      }
+      if (!cancelled) setPlan(planInfo?.plan ? { plan: planInfo.plan, mark: planInfo.mark } : null);
+
+      const list = savedSteps(state);
+      const photos = list.map((s) => s.photoUri).filter((u): u is string => !!u);
+      if (!cancelled) setProgress({ done: 0, total: photos.length });
+
+      let done = 0;
+      for (const url of photos) {
+        if (cancelled) return;
+        if (!(await loadPhoto(url))) {
+          const blob = await apiFetchBlob(url);
+          if (!(await savePhoto(url, blob))) {
+            throw new Error('This phone has no room to save the photos. Free some space and try again.');
+          }
+        }
+        done += 1;
+        if (!cancelled) setProgress({ done, total: photos.length });
+      }
+      if (cancelled) return;
+      setSteps(list);
+      stepsRef.current = list;
+      setOfflineCopy(fromPhone);
+      setIndex(0);
+      setPhase('ready');
+    };
+
+    run().catch((e) => {
+      if (cancelled) return;
+      setError(e instanceof Error ? e.message : 'Could not load this room.');
+      setPhase('failed');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pin.id, attempt]);
+
+  const current = steps[index];
+  const isLast = index === steps.length - 1;
+
+  const goTo = useCallback(
+    (to: number, via: 'swipe' | 'button', direction: 'next' | 'back') => {
+      const clamped = Math.max(0, Math.min(to, steps.length - 1));
+      if (clamped === index) return;
+      setIndex(clamped);
+      runRef.current?.logStep(clamped, steps[clamped].key, via, direction);
+    },
+    [index, steps]
+  );
+  const finish = useCallback(
+    async (reason: 'arrived' | 'stopped') => {
+      await runRef.current?.stop(reason);
+      onClose();
+    },
+    [onClose]
+  );
+  const next = useCallback(
+    (via: 'swipe' | 'button' = 'button') => {
+      if (isLast) {
+        if (via === 'button') void finish('arrived');
+        return;
+      }
+      goTo(index + 1, via, 'next');
+    },
+    [finish, goTo, index, isLast]
+  );
+  const back = useCallback(
+    (via: 'swipe' | 'button' = 'button') => goTo(index - 1, via, 'back'),
+    [goTo, index]
+  );
+
+  const place = useMemo(
+    () => [pin.building, pin.floor ? `floor ${pin.floor}` : null].filter(Boolean).join(', '),
+    [pin.building, pin.floor]
+  );
+
+  const onTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartX.current;
+    touchStartX.current = null;
+    if (start === null) return;
+    const dx = e.changedTouches[0].clientX - start;
+    if (dx <= -SWIPE_PX) next('swipe');
+    else if (dx >= SWIPE_PX) back('swipe');
+  };
+
+  return (
+    <div className="guide-container">
+      <div className="guide-header">
+        <div className="guide-room">{pin.name}</div>
+        {place ? <div className="guide-place">{place}</div> : null}
+      </div>
+
+      {phase === 'loading' ? (
+        <div className="guide-center" role="status">
+          <div className="guide-big">Loading</div>
+          <div className="guide-sub">
+            {progress.total > 0
+              ? `Saving photos to this phone: ${progress.done} of ${progress.total}`
+              : 'Getting the steps…'}
+          </div>
+        </div>
+      ) : null}
+
+      {phase === 'ready' && plan ? (
+        <div className="guide-plan-ready">
+          <PlanView imageUrl={plan.plan.imageUrl} mark={plan.mark} />
+          <div className="guide-hint">Floor plan of {plan.plan.building}. A reference picture only.</div>
+        </div>
+      ) : null}
+
+      {phase === 'failed' ? (
+        <div className="guide-center" role="alert">
+          <div className="guide-big">Not ready</div>
+          <div className="guide-sub">{error}</div>
+          <button type="button" className="guide-btn guide-btn-main" onClick={() => setAttempt((a) => a + 1)}>
+            Try again
+          </button>
+          <button type="button" className="guide-btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      ) : null}
+
+      {phase === 'ready' ? (
+        <div className="guide-center" role="status">
+          <div className="guide-big guide-ready">Ready</div>
+          {steps.length === 0 ? (
+            <div className="guide-sub">
+              No saved steps for this room yet. Ask the admin to add them, or suggest some from Steps &amp; Photos.
+            </div>
+          ) : (
+            <div className="guide-sub">
+              {steps.length} {steps.length === 1 ? 'step' : 'steps'} saved on this phone. You can go offline now.
+              {offlineCopy ? ' (Using the copy saved earlier.)' : ''}
+            </div>
+          )}
+          {steps.length > 0 && trackingOffered ? (
+            <div className="guide-track-note">
+              {consent === 'yes'
+                ? `Your route is recorded while you follow it, until ${formatStopDate(config!.stopDate)}.`
+                : consent === 'no'
+                  ? 'Recording is off. You still get the full route.'
+                  : null}
+              {consent !== null ? (
+                <button
+                  type="button"
+                  className="guide-link"
+                  onClick={() => {
+                    if (driverId) localStorage.removeItem(consentKey(driverId));
+                    setConsent(null);
+                  }}
+                >
+                  Change my choice
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {steps.length > 0 ? (
+            <button type="button" className="guide-btn guide-btn-main" onClick={pressStart}>
+              Start
+            </button>
+          ) : null}
+          <button type="button" className="guide-btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      ) : null}
+
+      {phase === 'consent' && config ? (
+        <div className="guide-center" role="dialog" aria-label="Recording">
+          <div className="guide-big">Recording</div>
+          <div className="guide-sub">
+            Your location and movement are recorded while you follow a route, until{' '}
+            {formatStopDate(config.stopDate)}. The admin keeps the data until they remove it.
+          </div>
+          <div className="guide-sub">It only records while the guide is open and you are within 1.5 km of the room.</div>
+          <button type="button" className="guide-btn guide-btn-main" onClick={() => answerConsent(true)}>
+            Allow
+          </button>
+          <button type="button" className="guide-btn" onClick={() => answerConsent(false)}>
+            No thanks, just show the route
+          </button>
+        </div>
+      ) : null}
+
+      {phase === 'guide' && current ? (
+        <>
+          {recording ? (
+            <div className="guide-rec" role="status">
+              <span className="guide-rec-dot" aria-hidden="true" /> Recording your route{motionOn ? '' : ' (location only)'}
+            </div>
+          ) : trackNote ? (
+            <div className="guide-rec guide-rec-off" role="status">
+              {trackNote}
+            </div>
+          ) : null}
+          <div
+            className="guide-card"
+            onTouchStart={(e) => {
+              touchStartX.current = e.touches[0].clientX;
+            }}
+            onTouchEnd={onTouchEnd}
+          >
+            <div className="guide-count">
+              Step {index + 1} of {steps.length}
+            </div>
+            {showPlan && plan ? (
+              <div className="guide-plan-card">
+                <PlanView imageUrl={plan.plan.imageUrl} mark={plan.mark} />
+              </div>
+            ) : current.photoUri ? (
+              <AuthImage src={current.photoUri} alt={`Step ${index + 1}`} className="guide-photo" />
+            ) : (
+              <div className="guide-nophoto">No photo yet</div>
+            )}
+            <div className="guide-text">{current.title || `Step ${index + 1}`}</div>
+            {plan ? (
+              <button type="button" className="guide-link" onClick={() => setShowPlan((v) => !v)}>
+                {showPlan ? 'Show the step photo' : 'Show floor plan'}
+              </button>
+            ) : null}
+            <div className="guide-hint">Swipe left for the next step, right to go back.</div>
+          </div>
+          <div className="guide-actions">
+            <button type="button" className="guide-btn" onClick={() => back()} disabled={index === 0}>
+              Back
+            </button>
+            <button type="button" className="guide-btn guide-btn-main" onClick={() => next()}>
+              {isLast ? 'Arrived' : 'Next'}
+            </button>
+            <button type="button" className="guide-btn guide-btn-stop" onClick={() => void finish('stopped')}>
+              Stop
+            </button>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}

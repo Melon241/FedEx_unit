@@ -19,7 +19,10 @@ export type DriverSummary = {
   name: string;
   createdAt: string;
   updatedAt?: string;
+  hasPin?: boolean;
 };
+
+export type IssuedPin = { driver: { id: string; name: string }; pin: string };
 
 const readJson = async (res: { ok: boolean; json: () => Promise<unknown> }) => {
   const data = ((await res.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
@@ -118,6 +121,29 @@ export const listDriversPage = async (options?: {
     offset: typeof data.offset === 'number' ? data.offset : 0,
     hasMore: Boolean(data.hasMore),
   };
+};
+
+export const createDriver = async (name: string): Promise<IssuedPin> => {
+  const data = await readJson(
+    await apiFetch('/api/admin/drivers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+  );
+  return data as unknown as IssuedPin;
+};
+
+export const resetDriverPin = async (id: string): Promise<IssuedPin> => {
+  const data = await readJson(
+    await apiFetch(`/api/admin/drivers/${encodeURIComponent(id)}/pin`, { method: 'POST' })
+  );
+  return data as unknown as IssuedPin;
+};
+
+export const revokeDriverPin = async (id: string) => {
+  const res = await apiFetch(`/api/admin/drivers/${encodeURIComponent(id)}/pin`, { method: 'DELETE' });
+  if (!res.ok) await readJson(res);
 };
 
 export const listDrivers = async () => {
