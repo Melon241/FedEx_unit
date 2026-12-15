@@ -147,8 +147,11 @@ export const MapDisplay = ({
   const [arrivalStatus, setArrivalStatus] = useState<string>('');
   const [compassEnabled, setCompassEnabled] = useState(false);
   const [trackingEnabled, setTrackingEnabled] = useState(false);
-  const { heading: deviceHeading, requestPermission: requestCompassPermission } =
-    useDeviceCompass(compassEnabled);
+  const {
+    heading: deviceHeading,
+    status: compassStatus,
+    requestPermission: requestCompassPermission,
+  } = useDeviceCompass(compassEnabled);
   useWakeLock(trackingEnabled);
   const [isPinMode, setIsPinMode] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -1032,6 +1035,13 @@ export const MapDisplay = ({
           {notice && !draft ? (
             <div className="map-notice-banner" role="status">
               {notice}
+            </div>
+          ) : null}
+          {compassEnabled && (compassStatus === 'denied' || compassStatus === 'unavailable') && !notice ? (
+            <div className="map-notice-banner" role="status">
+              {compassStatus === 'denied'
+                ? 'Compass is blocked. On iPhone, close Safari, open the app again and allow Motion & Orientation.'
+                : 'No compass reading from this phone. Allow motion sensors for this site, then tap Compass again.'}
             </div>
           ) : null}
           {locationNotice && !notice && !arrivalStatus ? (
