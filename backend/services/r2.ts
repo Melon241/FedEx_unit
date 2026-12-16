@@ -95,6 +95,20 @@ export const createPresignedUploadUrl = async (
   );
 };
 
+export const putObject = async (key: string, body: Buffer, contentType: string): Promise<void> => {
+  const config = readConfig();
+  if (!config) throw new Error('Cloudflare R2 is not configured');
+
+  await getClient().send(
+    new PutObjectCommand({
+      Bucket: config.bucket,
+      Key: key,
+      Body: body,
+      ContentType: contentType,
+    })
+  );
+};
+
 export const objectExists = async (key: string): Promise<boolean> => {
   const config = readConfig();
   if (!config) throw new Error('Cloudflare R2 is not configured');

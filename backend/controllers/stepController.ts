@@ -1,12 +1,12 @@
 import { Request, Response } from 'express';
 import {
   buildPhotoKey,
-  createPresignedUploadUrl,
   deleteObject,
   getPublicPhotoUrl,
   inspectUploadedObject,
   isR2Configured,
   isR2PhotoServingConfigured,
+  putObject,
   readObject,
   UPLOAD_EXPIRES_IN,
 } from '../services/r2';
@@ -224,18 +224,8 @@ export const createPhotoUpload = async (req: Request, res: Response) => {
   const key = buildPhotoKey(pinId, stepKey, extension);
   const url = privatePhotoUrl(key);
 
-  if (isR2Configured()) {
-    const uploadUrl = await createPresignedUploadUrl(key, contentType, size);
-    return res.status(201).json({
-      key,
-      uploadUrl,
-      url,
-      contentType,
-      size,
-      expiresIn: UPLOAD_EXPIRES_IN,
-    });
-  }
-
+  // Uploads go through this server, also with R2. A browser cannot PUT to R2 directly unless the
+  // bucket has a CORS rule, and it reports the refusal only as "Failed to fetch".
   const uploadToken = signLocalUploadToken(key, contentType, size, UPLOAD_EXPIRES_IN);
   const uploadUrl = `/api/uploads/${key}?token=${encodeURIComponent(uploadToken)}`;
 
@@ -536,10 +526,6 @@ export const deleteStepPhoto = async (req: Request, res: Response) => {
 };
 
 export const putUploadedPhoto = async (req: Request, res: Response) => {
-  if (isR2Configured()) {
-    return res.status(400).json({ error: 'Direct R2 presigned upload is required' });
-  }
-
   const key = `pins/${req.params.pinId}/${req.params.fileName}`;
   if (!OBJECT_KEY_PATTERN.test(key)) {
     return res.status(400).json({ error: 'Invalid object key' });
@@ -575,7 +561,11 @@ export const putUploadedPhoto = async (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Pin not found' });
   }
 
-  store.putPhotoBlob(key, body, contentType);
+  if (isR2Configured()) {
+    await putObject(key, body, contentType);
+  } else {
+    store.putPhotoBlob(key, body, contentType);
+  }
   return res.status(200).json({ ok: true });
 };
 
