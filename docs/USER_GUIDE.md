@@ -56,14 +56,20 @@ When you get within about 20 m of your target, the map says **Arrived at Destina
 
 ### Searching
 
+Building and unit numbers are searched **only after you pick a complex**:
+
+1. Type the complex name (`Burbank`) and tap the **Burbank complex** row. A chip with its name now sits in the search box.
+2. Type the building or unit number (`57`). You get the building that holds unit 57, with its floor.
+
 | You type | You get |
 |---|---|
-| A house number or street (`1420`, `Oak St`) | Matching pins |
+| A complex name (`Burbank`) | A **Burbank complex** row. Tap it, then type the number. |
+| Complex + number (`Burbank 57`) | The **Burbank complex** row. Tap it to find 57 inside it. |
+| Just a number (`57`) | Nothing is searched yet. Pick a complex from the list shown, and it finds 57 there. |
+| A street or address (`Oak St`, `1420 Oak`) | Matching pins |
 | A pin name or note (`front gate`) | Matching pins |
-| A complex name (`Burbank`) | A **Burbank complex** row. Tap it to search only inside that complex. |
-| Complex + number (`Burbank 57`) | The building that holds unit 57, with its floor |
 
-Once you're searching inside a complex, a chip with its name sits in the search box. Type a building or unit number. Tap the chip's ✕, or press Backspace in an empty box, to search everywhere again.
+Tap the chip's ✕, or press Backspace in an empty box, to leave the complex and search everywhere again. To find a plain house number outside a complex, use **Menu → Find address**, or tap the number on the map.
 
 **Find address** (in the Menu) looks up any street address or house number. It works even if nobody has pinned that address yet, and it puts the place on the map as your target.
 

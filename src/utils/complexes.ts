@@ -1,8 +1,9 @@
 /**
  * Search by complex, then by building or unit number inside it:
- *   "burbank"            -> the Burbank complex
- *   "burbank 57"         -> building 57 · 58 in it
- *   "complex: burbank 57" works the same way.
+ *   "burbank"            -> the Burbank complex; pick it, then
+ *   "57"                 -> building 57 · 58 in it
+ *   "burbank 57" and "complex: burbank 57" offer the complex with 57 ready to look up.
+ * A number on its own is not searched until a complex is picked.
  * A pin belongs to a complex when its name matches one of the complex's buildings and it is
  * within 1 km of it (the same rule the 3D guide uses).
  */
@@ -51,6 +52,12 @@ export const parseComplexQuery = (
 };
 
 const numbersIn = (s: string) => (s.match(/\d+/g) ?? []).map(Number);
+
+/**
+ * A search that is only a number ("57", "#57"). Numbers are searched only inside a chosen
+ * complex, so outside one such a search finds nothing and asks for the complex first.
+ */
+export const isNumberOnly = (query: string) => /\d/.test(query) && /^[\s#\d·.,-]+$/.test(query);
 
 /** Lowest unit number first, so the list reads 1 · 2, 3 · 4, …; buildings without units last. */
 const orderIn = (complex: Complex, name: string) => {

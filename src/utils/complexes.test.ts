@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import siteJson from '../data/burbank-site.json' with { type: 'json' };
 import type { Site } from './siteRoute.ts';
-import { type Complex, parseComplexQuery, searchComplex } from './complexes.ts';
+import { type Complex, isNumberOnly, parseComplexQuery, searchComplex } from './complexes.ts';
 
 const site = siteJson as unknown as Site;
 const burbank: Complex = { id: 'burbank', name: 'Burbank', aliases: ['burbank', '18307'], site };
@@ -49,6 +49,11 @@ test('a number finds the building with that unit, and its floor', () => {
 test('a number with no exact unit falls back to units starting with it', () => {
   assert.deepEqual(searchComplex(burbank, pins, '5').map((h) => h.pin.id), ['c']);
   assert.deepEqual(searchComplex(burbank, pins, '11').map((h) => h.pin.id), ['b']);
+});
+
+test('a bare number waits for a complex; words and addresses do not', () => {
+  for (const q of ['57', '#57', ' 117 ', '57 · 58', '5-6']) assert.equal(isNumberOnly(q), true, q);
+  for (const q of ['', 'rec', 'oak st', '1420 oak', 'burbank 57', 'suite 140']) assert.equal(isNumberOnly(q), false, q);
 });
 
 test('words match building names', () => {

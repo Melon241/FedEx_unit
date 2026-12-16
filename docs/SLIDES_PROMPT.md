@@ -28,7 +28,7 @@ Base the look on road signs and kerb-painted house numbers: something read in on
 6. **Section divider: DRIVERS** (green panel)
 7. **Sign in**: Continue as Driver → your name → 6-digit PIN from your admin. Lost PIN? Ask the admin for a new one.
 8. **The map**: label a phone mockup with Menu, Search, Follow, Compass, Recenter, Drop a pin, Pin my location, the parking markers, and the yellow Target banner (Steps & Photos / Guide me / Clear).
-9. **Search like a pro**: example queries with results: `1420` → pins at that number; `Oak St` → pins on that street; `Burbank` → search only inside the complex; `Burbank 57` → unit 57, its building and floor. Also: Menu → Find address for places nobody has pinned yet.
+9. **Search like a pro**: complex first, then the number. Show it as two plates: 1) type `Burbank` and tap the complex, so a chip appears in the search box; 2) type `57` to get unit 57, its building and floor. A number on its own searches nothing until a complex is picked. `Oak St` → pins on that street. For a plain house number, use Menu → Find address or tap the number on the map.
 10. **Guide me, part 1: get ready**: tap Guide me, it saves steps to the phone, you see **Ready**, and it works offline from then on. Answer the one-time recording question (Allow / No thanks); you get the full route either way.
 11. **Guide me, part 2: follow the steps**: a photo plus one line per step; swipe left for next and right for back; Show floor plan; tap **Arrived** at the door; Stop to quit early. Show big numbered step plates 1–2–3–4 with the last one in yellow.
 12. **3D complexes (Burbank)**: a 3D site view with the route drawn on it, unit chips showing floors, a choice of starting entrance, and roughly how far the walk is. Drag to look around.

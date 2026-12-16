@@ -22,7 +22,7 @@ import {
 } from './api/auth';
 import { createAddRequest } from './api/requests';
 import { COMPLEXES } from './utils/siteModel';
-import { parseComplexQuery, searchComplex } from './utils/complexes';
+import { isNumberOnly, parseComplexQuery, searchComplex } from './utils/complexes';
 
 type Building = {
   id: string;
@@ -199,9 +199,11 @@ export default function App() {
   }, [selectedAreaId, session]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  // A bare number is searched only inside a chosen complex
+  const numberWithoutComplex = complexId === null && isNumberOnly(normalizedQuery);
 
   useEffect(() => {
-    if (!session || normalizedQuery.length < 2) {
+    if (!session || normalizedQuery.length < 2 || numberWithoutComplex) {
       setSearchedPins([]);
       return;
     }
@@ -219,7 +221,7 @@ export default function App() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [normalizedQuery, session]);
+  }, [normalizedQuery, numberWithoutComplex, session]);
 
   const refreshPins = useCallback(async () => {
     try {
@@ -355,7 +357,12 @@ export default function App() {
   const complexHits = useMemo(
     () =>
       complexSearch
-        ? searchComplex(complexSearch.complex, [...complexPins, ...pins, ...searchedPins], complexSearch.rest)
+        ? searchComplex(
+            complexSearch.complex,
+            [...complexPins, ...pins, ...searchedPins],
+            // Until the complex is picked, the rest of the search is not looked up
+            complexSearch.typed ? '' : complexSearch.rest
+          )
         : null,
     [complexSearch, complexPins, pins, searchedPins]
   );
@@ -381,7 +388,7 @@ export default function App() {
   };
 
   const searchResults = useMemo(() => {
-    if (!normalizedQuery) return [];
+    if (!normalizedQuery || numberWithoutComplex) return [];
     const source = normalizedQuery.length >= 2 && searchedPins.length > 0 ? searchedPins : pins;
     return source.filter(
       (p) =>
@@ -389,7 +396,7 @@ export default function App() {
         (p.address ?? '').toLowerCase().includes(normalizedQuery) ||
         (p.notes ?? '').toLowerCase().includes(normalizedQuery)
     );
-  }, [pins, searchedPins, normalizedQuery]);
+  }, [pins, searchedPins, normalizedQuery, numberWithoutComplex]);
 
   // The menu only slides over the map on narrow screens; on wide ones it is always showing
   const closeMenu = useCallback(() => {
@@ -511,18 +518,37 @@ export default function App() {
                   <div className="dropdown-empty">Loading pins…</div>
                 ) : loadError && pins.length === 0 ? (
                   <div className="dropdown-error">{loadError}</div>
-                ) : complexSearch && complexHits ? (
+                ) : complexSearch && complexSearch.typed ? (
+                  // Pick the complex first; its building and unit numbers are searched after that
+                  <button
+                    type="button"
+                    className="result-item result-complex"
+                    onClick={() => pickComplex(complexSearch.complex.id, complexSearch.rest)}
+                  >
+                    <div className="result-title">{complexSearch.complex.name} complex</div>
+                    <div className="result-subtitle">
+                      {complexSearch.rest
+                        ? `Tap to find ${complexSearch.rest} in this complex`
+                        : 'Tap, then type a building or unit number'}
+                    </div>
+                  </button>
+                ) : numberWithoutComplex ? (
                   <>
-                    {complexSearch.typed ? (
+                    <div className="dropdown-empty">Pick a complex first, then type the number.</div>
+                    {COMPLEXES.map((c) => (
                       <button
+                        key={`complex:${c.id}`}
                         type="button"
                         className="result-item result-complex"
-                        onClick={() => pickComplex(complexSearch.complex.id, complexSearch.rest)}
+                        onClick={() => pickComplex(c.id, searchQuery.trim())}
                       >
-                        <div className="result-title">{complexSearch.complex.name} complex</div>
-                        <div className="result-subtitle">Search only in this complex</div>
+                        <div className="result-title">{c.name} complex</div>
+                        <div className="result-subtitle">Find {searchQuery.trim()} in {c.name}</div>
                       </button>
-                    ) : null}
+                    ))}
+                  </>
+                ) : complexSearch && complexHits ? (
+                  <>
                     {complexHits.length > 0 ? (
                       complexHits.slice(0, 60).map(({ pin, unit, floor }) => (
                         <button
@@ -552,27 +578,6 @@ export default function App() {
                           : `No building in ${complexSearch.complex.name} has that number.`}
                       </div>
                     )}
-                    {complexSearch.typed
-                      ? searchResults
-                          .filter((pin) => !complexPinIds?.has(pin.id))
-                          .slice(0, 20)
-                          .map((pin) => (
-                            <button
-                              key={`pin:${pin.id}`}
-                              type="button"
-                              className="result-item"
-                              onClick={() => {
-                                setSelectedPin(pin);
-                                setSelectedDestination(null);
-                                setPickedUnit(null);
-                                setSearchQuery('');
-                              }}
-                            >
-                              <div className="result-title">{pin.name}</div>
-                              {pin.address ? <div className="result-subtitle">{pin.address}</div> : null}
-                            </button>
-                          ))
-                      : null}
                   </>
                 ) : searchResults.length > 0 ? (
                   searchResults.map((pin) => (
@@ -767,7 +772,7 @@ export default function App() {
         role={session.user.role}
         destination={selectedDestination}
         selectedPin={selectedPin}
-        query={searchQuery}
+        query={numberWithoutComplex ? '' : searchQuery}
         pinFilterIds={complexPinIds}
         focus={complexFocus}
         pins={mapPins}
