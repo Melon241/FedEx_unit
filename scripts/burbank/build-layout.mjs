@@ -116,7 +116,7 @@ const site = {
   name: 'Burbank complex',
   address: '18307 Burbank Blvd, Tarzana, CA 91356',
   /** Rough centre of the complex, for telling whether a pin belongs to it */
-  center: { latitude: 34.1722, longitude: -118.5248 },
+  center: { latitude: 34.1724, longitude: -118.531 },
   source: 'Traced from the 1500x1000 top-down site render',
   scale: 0.14,
   origin: [750, 500],
