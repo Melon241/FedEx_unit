@@ -1,0 +1,208 @@
+# GPS Unit Finder: How to Use It
+
+GPS Unit Finder gets a driver to the right door, not just the right street. Admins put pins on the map for each unit, room or entrance. They add step-by-step directions with photos, floor plans and building details. Drivers search for a unit, follow the steps on their phone, and send suggestions when something on the ground has changed.
+
+There are two roles:
+
+| | **Admin** | **Driver** |
+|---|---|---|
+| Signs in with | Email and password | Name and a 6-digit PIN from the admin |
+| Pins | Creates, edits and deletes them directly | Requests adds and deletes; an admin approves |
+| Steps and photos | Edits, reorders and replaces them directly | Suggests text, photos and new steps; an admin approves |
+| Manage screen | Yes: areas, approvals, floor plans, runs, drivers | No |
+| Route recording | Reviews and downloads runs | Chooses whether their route is recorded |
+
+---
+
+## Before you start (everyone)
+
+- **Open the app in the phone's browser** at the address your admin gives you. You can add it to your home screen (Share → *Add to Home Screen* on iPhone, or *Install app* on Android) so it opens like a normal app.
+- **Allow location.** The map, distances and arrival alerts need GPS. If you blocked it, a banner shows **Retry GPS**.
+- **Allow motion and orientation** if you want the **Compass** button to turn the map with you. On iPhone, if the compass is blocked, close Safari, open the app again and allow *Motion & Orientation*.
+- **Allow the camera** if you'll be taking step photos.
+- While **Follow** is on, the screen stays awake, so it won't lock in the middle of a delivery.
+
+---
+
+## The main map (both roles)
+
+When you sign in you land on the map, centred on you.
+
+**Top bar**
+- **Menu**: opens the side bar. It holds the ZIP/area picker, **Find address**, **Manage** (admins only) and **Sign out**.
+- **Search box**: type a complex name, house number, pin name or street.
+
+**Map buttons**
+- **Follow**: keeps the map centred on you as you move, and keeps the screen awake.
+- **Compass**: turns the map to match the way you're facing.
+- **Recenter**: jumps back to your position.
+
+**Bottom buttons**
+- **Drop a pin**: tap where the pin should go.
+- **Pin my location**: puts a pin exactly where you're standing.
+
+**What you see on the map**
+- **Saved pins**: tap one to open its sheet.
+- **House numbers** for the active service areas: tap one to make it your target.
+- **Nearby parking** within about 1 km of you.
+
+**The Target banner**
+When you pick a pin or address, a **Target** banner appears at the top. It has these buttons:
+- **Steps & Photos**: the pin's details, floor plan and step list.
+- **Guide me**: the full-screen, step-by-step guide.
+- **Clear**: removes the target.
+
+When you get within about 20 m of your target, the map says **Arrived at Destination!**
+
+### Searching
+
+| You type | You get |
+|---|---|
+| A house number or street (`1420`, `Oak St`) | Matching pins |
+| A pin name or note (`front gate`) | Matching pins |
+| A complex name (`Burbank`) | A **Burbank complex** row. Tap it to search only inside that complex. |
+| Complex + number (`Burbank 57`) | The building that holds unit 57, with its floor |
+
+Once you're searching inside a complex, a chip with its name sits in the search box. Type a building or unit number. Tap the chip's ✕, or press Backspace in an empty box, to search everywhere again.
+
+**Find address** (in the Menu) looks up any street address or house number. It works even if nobody has pinned that address yet, and it puts the place on the map as your target.
+
+**ZIP picker** (in the Menu) jumps the map to another service area.
+
+---
+
+## Driver guide
+
+### 1. Sign in
+1. Tap **Continue as Driver**.
+2. Type **your name**. Names used before on this phone are suggested as you type.
+3. Enter the **6-digit PIN** your admin gave you, then tap **Continue**.
+
+If the PIN stops working, your admin has replaced it or removed your access. Ask them for a new one.
+
+### 2. Find where you're going
+- Search by complex and unit (`Burbank 57`), house number, street or pin name, then tap the result.
+- Or tap a pin or house number on the map.
+- Or use **Menu → Find address** for an address that isn't pinned yet.
+
+The **Target** banner appears.
+
+### 3. Get guided to the door: **Guide me**
+1. Tap **Guide me**. The app downloads the steps and photos **to your phone**. When it says **Ready**, you can lose signal and the guide still works.
+2. **Recording question.** The first time, it may ask whether it can record your route. Tap **Allow** or **No thanks, just show the route**. You get the full route either way. To change your answer later, tap **Change my choice** on the Ready screen.
+3. Tap **Start**.
+4. Each step shows a photo, or a 3D view for a mapped complex, plus a line of text.
+   - **Swipe left** or tap **Next** to go forward. **Swipe right** or tap **Back** to go back.
+   - **Show floor plan** switches the photo for the building's floor plan, with the room marked.
+   - On the last step the button reads **Arrived**. Tap it when you're at the door.
+   - **Stop** ends the guide early.
+
+**Complexes with a 3D model (for example Burbank).** Before you press Start, Guide me shows a 3D view of the site with your route drawn on it.
+- If the building has several units, tap the **unit chip** you want. Each chip shows its floor.
+- Pick the entrance you're starting from in **From**. The app shows roughly how far the walk is.
+- During the steps, drag the 3D view to look around.
+
+**When your route is recorded,** a red **Recording your route** strip shows at the top. Recording only happens while the guide is open and you're within 1.5 km of the destination. It stops after 3 hours, or when you leave that area. If you lose signal, the recording is saved on the phone and sent when you're back online.
+
+### 4. Check details: **Steps & Photos**
+This shows:
+- The pin's **name, address and notes**: gate codes, which door, where to park.
+- **From your location**: distance and compass direction to the pin.
+- The **floor plan**, if one exists, with the room marked.
+- **Steps to get there.** Use **‹ Prev / Next ›** to move between steps, and tap a photo to view it full screen.
+
+### 5. Help keep directions accurate
+Drivers can't change shared data directly. Everything goes to an admin first. Until it's approved, other drivers keep seeing the current version.
+
+| To… | Do this |
+|---|---|
+| **Fix a step's text** | Edit the step's text box, then tap **Send text for approval** |
+| **Add or replace a step photo** | Go to the step, tap **Suggest a photo** (or **Suggest a new photo**), then take or pick a picture |
+| **Add a missing step** | Under **Suggest a new step**, describe it, add a photo if you like, then tap **Send for approval** |
+| **Add a missing location** | On the map, tap **Drop a pin** or **Pin my location**. Fill in the name, address and notes, then tap **Send add request** |
+| **Remove a wrong pin** | Open the pin and tap **Request delete**, or **Request pin deletion** in Steps & Photos |
+
+Anything you've sent shows as **waiting for approval** until an admin acts on it.
+
+### 6. Sign out
+Tap **Menu → Sign out**. This also clears the guides saved on the phone.
+
+---
+
+## Admin guide
+
+### 1. Sign in
+On the first screen, enter your **email** and **password** under *Admin sign in*, then tap **Sign in as Admin**.
+
+### 2. Build the map: pins
+1. Tap **Drop a pin**, then tap the spot on the map. Or stand at the spot and tap **Pin my location**.
+2. Fill in the sheet:
+   - **Name** (required). Example: `Unit 57` or `Front entrance`.
+   - **Address**. This fills in on its own from the map. Correct it if needed.
+   - **Building** and **Floor**. Building names group rooms together, so floor plans and complex search can use them.
+   - **Notes**. Gate codes, which door, where to park.
+3. Tap **Save pin**.
+
+To edit a pin, tap it, change the fields and tap **Save changes**. **Delete** removes it.
+
+### 3. Write the directions: Steps & Photos
+Open a pin and tap **Steps & Photos**.
+- The app starts each pin with a few automatic steps, based on distance and direction from wherever you are standing. Rewrite them so they describe the real way in.
+- **Edit a step's text** right in its box. It saves as you type.
+- **↑ / ↓** reorder steps.
+- **Take or upload photo** adds a picture for the current step. **Replace photo** and **Remove photo** manage it after that. Photos are compressed on the phone before uploading.
+- **+ Add step** adds your own step. **Remove step** deletes one you added.
+- **Floor plan card**: if this pin's building has a plan, tap the picture to mark where this room is, then tap **Save mark**. **Remove mark** clears it.
+
+> Tip: walk the route once yourself. Take a photo at each turn (car park entrance, gate, stairwell, door) and write one short instruction for each.
+
+### 4. The Manage screen
+Open it from **Menu → Manage**. Tap **Back to map** when you're finished. The sections, top to bottom:
+
+**Service areas**
+- To add a ZIP code, fill in **ZIP code**, plus **City**, **State** and **Display label** if you want them, then tap **Add ZIP area**. The area's house numbers then show on the map, and it appears in the drivers' ZIP picker.
+- **Disable** hides an area without deleting it, and **Enable** brings it back. **Remove area** deletes it for good.
+
+**Step changes waiting**
+- Each card is a driver's suggestion: new text, a new photo, or a whole **new step**. The card shows who sent it, with the **suggested** and **current** versions side by side.
+- Tap **Approve** to publish it to everyone, or **Reject** to discard it.
+- If several drivers suggested something for the same step, approving one rejects the others.
+
+**Floor plans**
+- Lists every building name you've used on pins, with how many rooms each has.
+- **Add plan (JPG or PNG)** uploads that building's floor plan. Use **Replace plan** or **Remove plan** to manage it.
+- Then mark each room on the plan from its pin's **Steps & Photos** screen.
+
+**Driver runs**
+- Each route a driver recorded with Guide me, showing driver, destination, date, how long it took, and why it ended: arrived, stopped by the driver, left the 1.5 km area, hit the 3-hour limit, or cut off because the app closed.
+- Open a run to see its **trail on a map** and a **timeline** of each step shown, and whether it came from a swipe or a button.
+- Downloads: **Coordinates (CSV)**, **Steps (CSV)** and **Motion file**.
+
+**Location requests**
+- Drivers' **Add pin** and **Delete pin** requests, showing who asked, the name, address and notes.
+- Tap **Approve** to create or delete the pin, or **Reject** to turn it down.
+
+**Drivers**
+- To add a driver, type their name in **New driver's name** and tap **Add driver**. A **6-digit PIN** appears. **Give it to the driver now. It is shown only once.**
+- **New PIN** replaces a lost PIN. The old one stops working.
+- **Remove access** signs the driver out right away, and they can't sign in again until you give them a new PIN.
+
+### 5. Daily routine (suggested)
+1. Open **Manage**. Clear **Step changes waiting** and **Location requests**.
+2. Look at recent **Driver runs** for routes that were stopped or took a long time. Those steps probably need better text or photos.
+3. Add PINs for new drivers, and **Remove access** for drivers who have left.
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "Finding your position…" never ends | Allow location for the site in the browser settings, then tap **Retry GPS**. Step outside if you're deep inside a building. |
+| The compass doesn't turn the map | Allow motion sensors (on iPhone: *Motion & Orientation*), then tap **Compass** again. |
+| Guide me says **Not ready** | Check your signal and tap **Try again**. Once a guide has loaded, it works offline. |
+| "No saved steps for this room yet" | An admin needs to add steps. Drivers can suggest some from **Steps & Photos**. |
+| The 3D view won't load | Check your signal, tap **Close**, then **Guide me** again. Some older phones can't show 3D. The normal steps still work. |
+| My PIN doesn't work | The admin replaced it or removed your access. Ask them for a new PIN. |
+| My photo or text isn't showing for others | It's waiting for an admin to approve it. |
+| A driver says Guide me isn't recording | Recording needs location allowed, a GPS signal, and the driver within 1.5 km of the room. It also stops after the tracking end date the server is set to. |
