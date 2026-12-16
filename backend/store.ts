@@ -78,12 +78,15 @@ export type DriverSessionRecord = {
   normalizedName: string;
   /** bcrypt hash of the PIN an admin issued; without one the driver cannot sign in */
   pinHash?: string | null;
+  /** The same PIN, encrypted so an admin can see it again (see utils/pinSeal) */
+  pinSealed?: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
 export type DriverSummaryRecord = Pick<DriverSessionRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & {
   hasPin: boolean;
+  pinSealed: string | null;
 };
 
 export type PinRecord = {
@@ -396,6 +399,7 @@ const loadPersistedDriverUsersLocal = () => {
           name: cleanName,
           normalizedName,
           pinHash: typeof record.pinHash === 'string' ? record.pinHash : null,
+          pinSealed: typeof record.pinSealed === 'string' ? record.pinSealed : null,
           createdAt: typeof record.createdAt === 'string' ? record.createdAt : nowIso(),
           updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : nowIso(),
         };
@@ -413,6 +417,7 @@ const mapDriverRow = (row: Record<string, unknown>): DriverSessionRecord => ({
   name: String(row.name),
   normalizedName: String(row.normalizedName),
   pinHash: row.pinHash != null ? String(row.pinHash) : null,
+  pinSealed: row.pinSealed != null ? String(row.pinSealed) : null,
   createdAt: toIso(row.createdAt),
   updatedAt: toIso(row.updatedAt),
 });
@@ -770,7 +775,7 @@ export const store = {
     const normalizedName = rawName.trim().replace(/\s+/g, ' ').toLowerCase();
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        `SELECT "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"
+        `SELECT "id", "name", "normalizedName", "pinHash", "pinSealed", "createdAt", "updatedAt"
          FROM "DriverAccount" WHERE "normalizedName" = $1 LIMIT 1`,
         [normalizedName]
       );
@@ -796,21 +801,22 @@ export const store = {
   /** Create a driver with a PIN, or give one to an older account that has none. */
   async createDriverWithPin(
     rawName: string,
-    pinHash: string
+    pinHash: string,
+    pinSealed: string
   ): Promise<DriverSessionRecord | 'exists'> {
     const name = rawName.trim().replace(/\s+/g, ' ');
     const existing = await this.findDriverByName(name);
     if (existing?.pinHash) return 'exists';
-    if (existing) return (await this.setDriverPin(existing.id, pinHash)) ?? 'exists';
+    if (existing) return (await this.setDriverPin(existing.id, pinHash, pinSealed)) ?? 'exists';
 
     const normalizedName = name.toLowerCase();
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        `INSERT INTO "DriverAccount" ("id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt")
-         VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        `INSERT INTO "DriverAccount" ("id", "name", "normalizedName", "pinHash", "pinSealed", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
          ON CONFLICT ("normalizedName") DO NOTHING
-         RETURNING "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"`,
-        [randomUUID(), name, normalizedName, pinHash]
+         RETURNING "id", "name", "normalizedName", "pinHash", "pinSealed", "createdAt", "updatedAt"`,
+        [randomUUID(), name, normalizedName, pinHash, pinSealed]
       );
       return res.rows[0] ? mapDriverRow(res.rows[0]) : 'exists';
     }
@@ -820,6 +826,7 @@ export const store = {
       name,
       normalizedName,
       pinHash,
+      pinSealed,
       createdAt: ts,
       updatedAt: ts,
     };
@@ -830,12 +837,16 @@ export const store = {
   },
 
   /** Set or clear (null) a driver's PIN. Every existing session for that driver ends. */
-  async setDriverPin(id: string, pinHash: string | null): Promise<DriverSessionRecord | undefined> {
+  async setDriverPin(
+    id: string,
+    pinHash: string | null,
+    pinSealed: string | null
+  ): Promise<DriverSessionRecord | undefined> {
     if (isDatabaseConfigured()) {
       const res = await getPool().query(
-        `UPDATE "DriverAccount" SET "pinHash" = $2, "updatedAt" = CURRENT_TIMESTAMP WHERE "id" = $1
-         RETURNING "id", "name", "normalizedName", "pinHash", "createdAt", "updatedAt"`,
-        [id, pinHash]
+        `UPDATE "DriverAccount" SET "pinHash" = $2, "pinSealed" = $3, "updatedAt" = CURRENT_TIMESTAMP WHERE "id" = $1
+         RETURNING "id", "name", "normalizedName", "pinHash", "pinSealed", "createdAt", "updatedAt"`,
+        [id, pinHash, pinSealed]
       );
       if (!res.rows[0]) return undefined;
       await getPool().query('DELETE FROM "DriverSession" WHERE "driverAccountId" = $1', [id]);
@@ -844,6 +855,7 @@ export const store = {
     const record = driverUsers.get(id);
     if (!record) return undefined;
     record.pinHash = pinHash;
+    record.pinSealed = pinSealed;
     record.updatedAt = nowIso();
     for (const [token, driverId] of driverTokens) {
       if (driverId === id) driverTokens.delete(token);
@@ -903,7 +915,7 @@ export const store = {
       const total = Number(countRes.rows[0]?.total ?? 0);
 
       const dataRes = await getPool().query(
-        `SELECT "id", "name", "createdAt", "updatedAt", ("pinHash" IS NOT NULL) AS "hasPin"
+        `SELECT "id", "name", "createdAt", "updatedAt", ("pinHash" IS NOT NULL) AS "hasPin", "pinSealed"
          FROM "DriverAccount"
          ${whereSql}
          ORDER BY "updatedAt" DESC, "id" DESC
@@ -914,6 +926,7 @@ export const store = {
         id: String(row.id),
         name: String(row.name),
         hasPin: Boolean(row.hasPin),
+        pinSealed: row.hasPin && row.pinSealed != null ? String(row.pinSealed) : null,
         createdAt: toIso(row.createdAt),
         updatedAt: toIso(row.updatedAt),
       }));
@@ -930,10 +943,11 @@ export const store = {
     const filtered = Array.from(driverUsers.values())
       .filter((d) => !q || d.normalizedName.includes(q))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
-    const slice = filtered.slice(offset, offset + limit).map(({ id, name, pinHash, createdAt, updatedAt }) => ({
+    const slice = filtered.slice(offset, offset + limit).map(({ id, name, pinHash, pinSealed, createdAt, updatedAt }) => ({
       id,
       name,
       hasPin: Boolean(pinHash),
+      pinSealed: pinHash && pinSealed ? pinSealed : null,
       createdAt,
       updatedAt,
     }));

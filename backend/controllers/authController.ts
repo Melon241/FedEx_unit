@@ -4,6 +4,7 @@ import { randomInt, randomUUID } from 'crypto';
 import { store } from '../store';
 import { parsePaginationParams, readBoundedString } from '../utils/validation';
 import { signAdminToken } from '../utils/auth';
+import { openPin, sealPin } from '../utils/pinSeal';
 
 export const adminLogin = async (req: Request, res: Response) => {
   const emailResult = readBoundedString(req.body?.email, 200);
@@ -58,23 +59,22 @@ export const createDriver = async (req: Request, res: Response) => {
   }
 
   const pin = newPin();
-  const driver = await store.createDriverWithPin(name, await bcrypt.hash(pin, 10));
+  const driver = await store.createDriverWithPin(name, await bcrypt.hash(pin, 10), sealPin(pin));
   if (driver === 'exists') {
     return res.status(409).json({ error: 'That driver already has a PIN. Use New PIN to replace it.' });
   }
-  // The PIN is only ever returned here; the server keeps its hash
   return res.status(201).json({ driver: { id: driver.id, name: driver.name }, pin });
 };
 
 export const resetDriverPin = async (req: Request, res: Response) => {
   const pin = newPin();
-  const driver = await store.setDriverPin(req.params.id, await bcrypt.hash(pin, 10));
+  const driver = await store.setDriverPin(req.params.id, await bcrypt.hash(pin, 10), sealPin(pin));
   if (!driver) return res.status(404).json({ error: 'Driver not found' });
   return res.status(200).json({ driver: { id: driver.id, name: driver.name }, pin });
 };
 
 export const revokeDriverPin = async (req: Request, res: Response) => {
-  const driver = await store.setDriverPin(req.params.id, null);
+  const driver = await store.setDriverPin(req.params.id, null, null);
   if (!driver) return res.status(404).json({ error: 'Driver not found' });
   return res.status(204).send();
 };
@@ -107,7 +107,8 @@ export const listDrivers = async (req: Request, res: Response) => {
     offset: page.offset,
   });
   return res.status(200).json({
-    drivers: result.items,
+    // Admin-only route: each driver's current PIN, or null if it was issued before PINs were kept
+    drivers: result.items.map(({ pinSealed, ...driver }) => ({ ...driver, pin: openPin(pinSealed) })),
     total: result.total,
     limit: result.limit,
     offset: result.offset,

@@ -1,3 +1,4 @@
+import { AdminSection } from './AdminSection';
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetchBlob } from '../api/client';
 import { getAdminRun, listAdminRuns, type RunDetail, type RunSummary } from '../api/runs';
@@ -146,8 +147,7 @@ export function RunsSection() {
   }, [load]);
 
   return (
-    <>
-      <div className="admin-section">Driver runs ({total})</div>
+    <AdminSection id="runs" title="Driver runs" count={total}>
       {error ? <div className="error-banner">{error}</div> : null}
       {open ? (
         <RunView id={open} onBack={() => setOpen(null)} />
@@ -192,6 +192,6 @@ export function RunsSection() {
           {loading ? 'Loading…' : `Load more runs (${runs.length}/${total})`}
         </button>
       ) : null}
-    </>
+    </AdminSection>
   );
 }

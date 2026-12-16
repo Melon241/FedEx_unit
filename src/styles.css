@@ -1927,6 +1927,63 @@ textarea::placeholder {
   user-select: all;
 }
 
+.admin-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.admin-pin-row .admin-btn {
+  flex: 0 0 auto;
+  padding-inline: 20px;
+}
+
+.admin-pin-small {
+  font-family: var(--font-sign);
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  min-width: 7ch;
+  user-select: all;
+}
+
+/* Manage: each section heading opens and closes its section */
+.admin-section-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.admin-section-toggle:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.admin-section-chevron {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid var(--ink);
+  border-radius: 4px;
+  background: var(--paint);
+  font-size: 24px;
+  line-height: 1;
+}
+
 .admin-field + .admin-zip-submit {
   margin-top: 12px;
 }

@@ -6,6 +6,7 @@ import {
   updateArea,
   type ZipAreaDef,
 } from '../api/houses';
+import { AdminSection } from '../components/AdminSection';
 import { AuthImage } from '../components/AuthImage';
 import { RunsSection } from '../components/RunsSection';
 import { PlansSection } from '../components/PlansSection';
@@ -44,6 +45,7 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
   const [newDriverName, setNewDriverName] = useState('');
   const [issuedPin, setIssuedPin] = useState<IssuedPin | null>(null);
   const [savingDriver, setSavingDriver] = useState(false);
+  const [shownPins, setShownPins] = useState<Set<string>>(() => new Set());
 
   const [areas, setAreas] = useState<ZipAreaDef[]>([]);
   const [areasTotal, setAreasTotal] = useState(0);
@@ -230,7 +232,7 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <div className="admin-scroll">
-          <div className="admin-section">Service areas ({areasTotal})</div>
+          <AdminSection id="areas" title="Service areas" count={areasTotal}>
           <form className="admin-card admin-zip-form" onSubmit={(e) => void handleAddZip(e)}>
             <div className="admin-zip-grid">
               <label className="admin-field">
@@ -340,8 +342,9 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
               {loadingMore === 'areas' ? 'Loading…' : `Load more areas (${areas.length}/${areasTotal})`}
             </button>
           ) : null}
+          </AdminSection>
 
-          <div className="admin-section">Step changes waiting ({reviewItems.length})</div>
+          <AdminSection id="review" title="Step changes waiting" count={reviewItems.length}>
           {reviewItems.length === 0 ? (
             <div className="admin-card">
               <div className="admin-meta">
@@ -416,12 +419,13 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
               );
             })
           )}
+          </AdminSection>
 
           <PlansSection />
 
           <RunsSection />
 
-          <div className="admin-section">Location requests ({requestsTotal})</div>
+          <AdminSection id="requests" title="Location requests" count={requestsTotal}>
           {requests.length === 0 ? (
             <div className="admin-card">
               <div className="admin-meta">
@@ -474,8 +478,9 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
                 : `Load more requests (${requests.length}/${requestsTotal})`}
             </button>
           ) : null}
+          </AdminSection>
 
-          <div className="admin-section">Drivers ({driversTotal})</div>
+          <AdminSection id="drivers" title="Drivers" count={driversTotal}>
           <form className="admin-card" onSubmit={handleAddDriver}>
             <label className="admin-field">
               New driver's name
@@ -503,7 +508,7 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
             >
               <div className="admin-name">PIN for {issuedPin.driver.name}</div>
               <div className="admin-pin">{issuedPin.pin}</div>
-              <div className="admin-meta">Give it to the driver now. It won't be shown again.</div>
+              <div className="admin-meta">Give it to the driver. You can see it again under their name below.</div>
               <div className="admin-row">
                 <button type="button" className="admin-btn admin-secondary-btn" onClick={() => setIssuedPin(null)}>
                   Done
@@ -521,6 +526,34 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
               <div key={d.id} className="admin-card">
                 <div className="admin-name">{d.name}</div>
                 <div className="admin-meta">{d.hasPin ? 'Can sign in' : "No PIN, can't sign in"}</div>
+                {d.hasPin ? (
+                  d.pin ? (
+                    <div className="admin-pin-row">
+                      <span className="admin-pin-small" aria-label={shownPins.has(d.id) ? `PIN ${d.pin.split('').join(' ')}` : 'PIN hidden'}>
+                        {shownPins.has(d.id) ? d.pin : '••••••'}
+                      </span>
+                      <button
+                        type="button"
+                        className="admin-btn admin-secondary-btn"
+                        aria-pressed={shownPins.has(d.id)}
+                        onClick={() =>
+                          setShownPins((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(d.id)) next.delete(d.id);
+                            else next.add(d.id);
+                            return next;
+                          })
+                        }
+                      >
+                        {shownPins.has(d.id) ? 'Hide PIN' : 'Show PIN'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="admin-meta">
+                      This PIN was made before PINs could be shown again. Tap New PIN to make one you can see.
+                    </div>
+                  )
+                ) : null}
                 <div className="admin-row">
                   <button
                     type="button"
@@ -567,6 +600,7 @@ export function AdminScreen({ onClose }: { onClose: () => void }) {
                 : `Load more drivers (${drivers.length}/${driversTotal})`}
             </button>
           ) : null}
+          </AdminSection>
         </div>
       )}
     </div>

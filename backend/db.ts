@@ -147,6 +147,7 @@ export const ensureDatabaseSchema = async (): Promise<void> => {
         CONSTRAINT "DriverAccount_pkey" PRIMARY KEY ("id")
       );
       ALTER TABLE "DriverAccount" ADD COLUMN IF NOT EXISTS "pinHash" TEXT;
+      ALTER TABLE "DriverAccount" ADD COLUMN IF NOT EXISTS "pinSealed" TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS "DriverAccount_normalizedName_key" ON "DriverAccount"("normalizedName");
       CREATE INDEX IF NOT EXISTS "DriverAccount_updatedAt_idx" ON "DriverAccount"("updatedAt");
 

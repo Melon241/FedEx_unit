@@ -20,6 +20,8 @@ export type DriverSummary = {
   createdAt: string;
   updatedAt?: string;
   hasPin?: boolean;
+  /** The current PIN; null if it was issued before PINs were kept for admins */
+  pin?: string | null;
 };
 
 export type IssuedPin = { driver: { id: string; name: string }; pin: string };

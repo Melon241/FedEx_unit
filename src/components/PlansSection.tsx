@@ -6,6 +6,7 @@ import {
   uploadPlan,
   type BuildingEntry,
 } from '../api/plans';
+import { AdminSection } from './AdminSection';
 import { AuthImage } from './AuthImage';
 
 /** Admin: one floor plan picture per building. */
@@ -70,8 +71,7 @@ export function PlansSection() {
   };
 
   return (
-    <>
-      <div className="admin-section">Floor plans ({buildings.length})</div>
+    <AdminSection id="plans" title="Floor plans" count={buildings.length}>
       <input
         ref={fileRef}
         type="file"
@@ -106,6 +106,6 @@ export function PlansSection() {
           </div>
         ))
       )}
-    </>
+    </AdminSection>
   );
 }
