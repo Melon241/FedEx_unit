@@ -98,6 +98,7 @@ export function GuideScreen({
     [pin]
   );
   const [siteModel, setSiteModel] = useState<ArrayBuffer | null>(null);
+  const [siteError, setSiteError] = useState<string | null>(null);
   const [siteUnit, setSiteUnit] = useState<number | null>(() => {
     if (!siteTarget) return null;
     if (siteTarget.unit !== null) return siteTarget.unit;
@@ -214,9 +215,15 @@ export function GuideScreen({
       if (siteTarget) {
         try {
           const [buffer] = await Promise.all([loadSiteModel(BURBANK_MODEL_URL), preloadSite3DView()]);
-          if (!cancelled) setSiteModel(buffer);
-        } catch {
-          if (!cancelled) setSiteModel(null);
+          if (!cancelled) {
+            setSiteModel(buffer);
+            setSiteError(null);
+          }
+        } catch (e) {
+          if (!cancelled) {
+            setSiteModel(null);
+            setSiteError(e instanceof Error ? e.message : 'unknown error');
+          }
         }
       }
 
@@ -371,6 +378,14 @@ export function GuideScreen({
             </select>{' '}
             · about {sitePlan.lengthMeters} m walk
           </label>
+        </div>
+      ) : null}
+
+      {phase === 'ready' && siteTarget && !(sitePlan && siteModel) ? (
+        <div className="guide-track-note" role="status">
+          {siteError
+            ? `The 3D view could not load (${siteError}). Check your signal and press Close, then Guide me again.`
+            : 'No 3D route found to this building.'}
         </div>
       ) : null}
 

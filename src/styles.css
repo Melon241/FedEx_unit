@@ -2014,6 +2014,7 @@ textarea::placeholder {
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow-y: auto;
   padding: calc(12px + var(--safe-top)) 16px calc(12px + var(--safe-bottom));
   background: var(--concrete);
 }
