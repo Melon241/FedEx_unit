@@ -2,15 +2,16 @@ import { useId, useState, type ReactNode } from 'react';
 
 const storageKey = (id: string) => `admin-section-open:${id}`;
 
+// Sections start closed; the count in each heading says what is inside
 const readOpen = (id: string) => {
   try {
-    return localStorage.getItem(storageKey(id)) !== '0';
+    return localStorage.getItem(storageKey(id)) === '1';
   } catch {
-    return true;
+    return false;
   }
 };
 
-/** A Manage screen section whose heading opens and closes it. The choice is remembered on this device. */
+/** A Manage screen section whose heading opens and closes it. Starts closed; the choice is remembered on this device. */
 export function AdminSection({
   id,
   title,
