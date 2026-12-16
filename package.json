@@ -8,7 +8,7 @@
     "build": "vite build",
     "start": "tsx server.ts --prod",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/utils/siteRoute.test.ts",
+    "test": "node --import tsx --test src/utils/siteRoute.test.ts src/utils/complexes.test.ts",
     "model": "node scripts/burbank/build-layout.mjs && blender --background --factory-startup --python scripts/burbank/build_model.py -- src/data/burbank-site.json public/models/burbank.glb"
   },
   "dependencies": {

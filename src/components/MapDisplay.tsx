@@ -40,6 +40,10 @@ type MapDisplayProps = {
   destination?: Destination | null;
   selectedPin?: Pin | null;
   query?: string;
+  /** When set, only these pins show (plus the selected one); `query` is then ignored */
+  pinFilterIds?: Set<string> | null;
+  /** Fly here once each time `key` changes, e.g. when a complex is picked in search */
+  focus?: { key: string; latitude: number; longitude: number; zoom?: number } | null;
   pins: Pin[];
   zipAreas?: ZipAreaDef[];
   selectedAreaId?: string | null;
@@ -128,6 +132,8 @@ export const MapDisplay = ({
   destination = null,
   selectedPin = null,
   query = '',
+  pinFilterIds = null,
+  focus = null,
   pins,
   zipAreas = [],
   selectedAreaId = null,
@@ -219,6 +225,7 @@ export const MapDisplay = ({
   );
 
   const visiblePins = useMemo(() => {
+    if (pinFilterIds) return pins.filter((pin) => pinFilterIds.has(pin.id) || pin.id === selectedPin?.id);
     if (normalizedQuery) {
       return pins.filter(
         (pin) =>
@@ -229,7 +236,7 @@ export const MapDisplay = ({
       );
     }
     return pins;
-  }, [normalizedQuery, pins, selectedPin?.id]);
+  }, [normalizedQuery, pinFilterIds, pins, selectedPin?.id]);
 
   const fetchParkingForViewport = useCallback(async () => {
     const map = mapRef.current;
@@ -775,6 +782,14 @@ export const MapDisplay = ({
       focusOnCoords({ latitude: selectedPin.latitude, longitude: selectedPin.longitude });
     }
   }, [destination, focusOnCoords, selectedPin, selectionKey]);
+
+  const focusKey = focus?.key ?? null;
+  const lastFocusKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focus || !mapRef.current || lastFocusKey.current === focus.key) return;
+    lastFocusKey.current = focus.key;
+    focusOnCoords({ latitude: focus.latitude, longitude: focus.longitude }, focus.zoom);
+  }, [focusKey, focusOnCoords]);
 
   // Render MapLibre GL DOM markers
   useEffect(() => {

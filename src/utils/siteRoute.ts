@@ -54,6 +54,8 @@ export const matchPinTarget = (site: Site, name: string): SiteTarget | null => {
     const solid = key ? site.solids.find((s) => s.label && normalise(s.label) === key) : undefined;
     return solid ? { id: solid.id, label: solid.label, rect: solid.rect, floors: solid.floors, units: [], unit: null } : null;
   }
+  // Only names that are unit numbers ("57 · 58", "Unit 48", "#117"); "Suite 140" is something else
+  if (/[a-z]/i.test(name.replace(/\b(units?|apt|apartment)\b/gi, ''))) return null;
   const stack = site.stacks.find((s) => numbers.every((n) => s.units.includes(n)));
   if (!stack) return null;
   return {

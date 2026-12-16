@@ -1,5 +1,6 @@
 import siteJson from '../data/burbank-site.json';
 import type { Site } from './siteRoute';
+import type { Complex } from './complexes';
 import { loadPhoto, savePhoto } from './guideCache';
 
 /** The Burbank complex layout and its Blender-built model (scripts/burbank). */
@@ -26,3 +27,8 @@ export const loadSiteModel = async (url: string): Promise<ArrayBuffer> => {
 
 /** Starts downloading the 3D viewer code now, so it is on the phone before signal drops. */
 export const preloadSite3DView = () => import('../components/Site3DView');
+
+/** Complexes the search box knows: "burbank 57" finds building 57 · 58 in Burbank. */
+export const COMPLEXES: Complex[] = [
+  { id: 'burbank', name: 'Burbank', aliases: ['burbank', '18307'], site: BURBANK_SITE },
+];

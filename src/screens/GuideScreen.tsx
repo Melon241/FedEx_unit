@@ -67,11 +67,14 @@ const savedSteps = (state: StepState): GuideStep[] => {
 export function GuideScreen({
   pin,
   driverId,
+  initialUnit = null,
   onClose,
 }: {
   pin: Pin;
   /** Set for drivers only. Admins can try the guide without anything being recorded. */
   driverId?: string | null;
+  /** Unit picked in search (e.g. 57 in 57 · 58), shown first in the 3D guide */
+  initialUnit?: number | null;
   onClose: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>('loading');
@@ -101,6 +104,7 @@ export function GuideScreen({
   const [siteError, setSiteError] = useState<string | null>(null);
   const [siteUnit, setSiteUnit] = useState<number | null>(() => {
     if (!siteTarget) return null;
+    if (initialUnit !== null && siteTarget.units.includes(initialUnit)) return initialUnit;
     if (siteTarget.unit !== null) return siteTarget.unit;
     const floor = Number(pin.floor);
     return Number.isInteger(floor) && floor >= 1 ? (siteTarget.units[floor - 1] ?? null) : null;

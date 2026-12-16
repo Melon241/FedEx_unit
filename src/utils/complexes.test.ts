@@ -1,0 +1,56 @@
+// Run: npm test
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import siteJson from '../data/burbank-site.json' with { type: 'json' };
+import type { Site } from './siteRoute.ts';
+import { type Complex, parseComplexQuery, searchComplex } from './complexes.ts';
+
+const site = siteJson as unknown as Site;
+const burbank: Complex = { id: 'burbank', name: 'Burbank', aliases: ['burbank', '18307'], site };
+const all = [burbank];
+
+const at = { latitude: site.center.latitude + 0.0005, longitude: site.center.longitude };
+const far = { latitude: site.center.latitude + 0.05, longitude: site.center.longitude };
+const pins = [
+  { id: 'a', name: '57 · 58', ...at },
+  { id: 'b', name: '117 · 217 · 317', ...at },
+  { id: 'c', name: '5 · 6', ...at },
+  { id: 'd', name: '51 · 52', ...at },
+  { id: 'e', name: 'Rec Room', ...at },
+  { id: 'f', name: 'Warner Center Suite 140', ...at },
+  { id: 'g', name: '57 · 58', ...far },
+];
+
+test('parses the complex out of the search', () => {
+  assert.equal(parseComplexQuery(all, 'burbank 57')?.complex.id, 'burbank');
+  assert.equal(parseComplexQuery(all, 'burbank 57')?.rest, '57');
+  assert.equal(parseComplexQuery(all, 'Complex: Burbank 57')?.rest, '57');
+  assert.equal(parseComplexQuery(all, 'complex:burb')?.rest, '');
+  assert.equal(parseComplexQuery(all, 'bur')?.complex.id, 'burbank');
+  assert.equal(parseComplexQuery(all, 'bu'), null);
+  assert.equal(parseComplexQuery(all, '57'), null);
+  assert.equal(parseComplexQuery(all, 'oakridge'), null);
+});
+
+test('lists only the pins of the complex, by unit number', () => {
+  const ids = searchComplex(burbank, pins, '').map((h) => h.pin.id);
+  assert.deepEqual(ids, ['c', 'd', 'a', 'b', 'e']);
+});
+
+test('a number finds the building with that unit, and its floor', () => {
+  const hits = searchComplex(burbank, pins, '57');
+  assert.deepEqual(hits.map((h) => h.pin.id), ['a']);
+  assert.equal(hits[0].unit, 57);
+  assert.equal(hits[0].floor, 1);
+  const upper = searchComplex(burbank, pins, '217');
+  assert.deepEqual(upper.map((h) => [h.pin.id, h.unit, h.floor]), [['b', 217, 2]]);
+});
+
+test('a number with no exact unit falls back to units starting with it', () => {
+  assert.deepEqual(searchComplex(burbank, pins, '5').map((h) => h.pin.id), ['c']);
+  assert.deepEqual(searchComplex(burbank, pins, '11').map((h) => h.pin.id), ['b']);
+});
+
+test('words match building names', () => {
+  assert.deepEqual(searchComplex(burbank, pins, 'rec').map((h) => h.pin.id), ['e']);
+});
