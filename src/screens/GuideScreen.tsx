@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Pin } from '../api/pins';
 import { apiFetchBlob } from '../api/client';
 import { getStepState, type StepState } from '../api/steps';
@@ -9,8 +9,16 @@ import { startRun, type ActiveRun, type EndReason, type StartFailure } from '../
 import { getPinPlan, type PlanInfo, type PlanMark } from '../api/plans';
 import { PlanView } from '../components/PlanView';
 import { loadGuidePlan, saveGuidePlan, loadGuideState, loadPhoto, saveGuideState, savePhoto } from '../utils/guideCache';
+import { buildGrid, matchPinTarget, pinInSite, planGuide, type Grid } from '../utils/siteRoute';
+import { BURBANK_MODEL_URL, BURBANK_SITE, loadSiteModel, preloadSite3DView } from '../utils/siteModel';
 
-type GuideStep = { key: string; title: string; photoUri: string | null };
+const Site3DView = lazy(() => import('../components/Site3DView'));
+
+let burbankGrid: Grid | null = null;
+const siteGrid = () => (burbankGrid ??= buildGrid(BURBANK_SITE));
+
+/** `site` is the index of a 3D route step; those steps show the 3D view instead of a photo. */
+type GuideStep = { key: string; title: string; photoUri: string | null; site?: number };
 type Phase = 'loading' | 'ready' | 'consent' | 'guide' | 'failed';
 
 const consentKey = (driverId: string) => `tracking-consent-v1:${driverId}`;
@@ -83,6 +91,24 @@ export function GuideScreen({
   const [recording, setRecording] = useState(false);
   const [motionOn, setMotionOn] = useState(false);
   const [motionSamples, setMotionSamples] = useState(0);
+
+  // Burbank complex: a 3D model with the walking route, before any photo steps
+  const siteTarget = useMemo(
+    () => (pinInSite(BURBANK_SITE, pin) ? matchPinTarget(BURBANK_SITE, pin.name) : null),
+    [pin]
+  );
+  const [siteModel, setSiteModel] = useState<ArrayBuffer | null>(null);
+  const [siteUnit, setSiteUnit] = useState<number | null>(() => {
+    if (!siteTarget) return null;
+    if (siteTarget.unit !== null) return siteTarget.unit;
+    const floor = Number(pin.floor);
+    return Number.isInteger(floor) && floor >= 1 ? (siteTarget.units[floor - 1] ?? null) : null;
+  });
+  const [entranceId, setEntranceId] = useState(BURBANK_SITE.entrances[0]?.id ?? '');
+  const sitePlan = useMemo(
+    () => (siteTarget && siteModel ? planGuide(BURBANK_SITE, siteGrid(), siteTarget, siteUnit, entranceId) : null),
+    [siteTarget, siteModel, siteUnit, entranceId]
+  );
 
   useEffect(() => {
     if (!recording || !motionOn) return;
@@ -184,6 +210,16 @@ export function GuideScreen({
       }
       if (!cancelled) setPlan(planInfo?.plan ? { plan: planInfo.plan, mark: planInfo.mark } : null);
 
+      // The 3D view is optional too: without it the photo steps still work
+      if (siteTarget) {
+        try {
+          const [buffer] = await Promise.all([loadSiteModel(BURBANK_MODEL_URL), preloadSite3DView()]);
+          if (!cancelled) setSiteModel(buffer);
+        } catch {
+          if (!cancelled) setSiteModel(null);
+        }
+      }
+
       const list = savedSteps(state);
       const photos = list.map((s) => s.photoUri).filter((u): u is string => !!u);
       if (!cancelled) setProgress({ done: 0, total: photos.length });
@@ -202,7 +238,6 @@ export function GuideScreen({
       }
       if (cancelled) return;
       setSteps(list);
-      stepsRef.current = list;
       setOfflineCopy(fromPhone);
       setIndex(0);
       setPhase('ready');
@@ -216,19 +251,31 @@ export function GuideScreen({
     return () => {
       cancelled = true;
     };
-  }, [pin.id, attempt]);
+  }, [pin.id, attempt, siteTarget]);
 
-  const current = steps[index];
-  const isLast = index === steps.length - 1;
+  /** 3D route steps first (Burbank only), then the admin's photo steps */
+  const guideSteps = useMemo<GuideStep[]>(
+    () => [
+      ...(sitePlan?.steps ?? []).map((st, i) => ({ key: `site-${i}`, title: st.title, photoUri: null, site: i })),
+      ...steps,
+    ],
+    [sitePlan, steps]
+  );
+  useEffect(() => {
+    stepsRef.current = guideSteps;
+  }, [guideSteps]);
+
+  const current = guideSteps[index];
+  const isLast = index === guideSteps.length - 1;
 
   const goTo = useCallback(
     (to: number, via: 'swipe' | 'button', direction: 'next' | 'back') => {
-      const clamped = Math.max(0, Math.min(to, steps.length - 1));
+      const clamped = Math.max(0, Math.min(to, guideSteps.length - 1));
       if (clamped === index) return;
       setIndex(clamped);
-      runRef.current?.logStep(clamped, steps[clamped].key, via, direction);
+      runRef.current?.logStep(clamped, guideSteps[clamped].key, via, direction);
     },
-    [index, steps]
+    [index, guideSteps]
   );
   const finish = useCallback(
     async (reason: 'arrived' | 'stopped') => {
@@ -284,10 +331,46 @@ export function GuideScreen({
         </div>
       ) : null}
 
-      {phase === 'ready' && plan ? (
+      {phase === 'ready' && plan && !sitePlan ? (
         <div className="guide-plan-ready">
           <PlanView imageUrl={plan.plan.imageUrl} mark={plan.mark} />
           <div className="guide-hint">Floor plan of {plan.plan.building}. A reference picture only.</div>
+        </div>
+      ) : null}
+
+      {phase === 'ready' && siteTarget && sitePlan && siteModel ? (
+        <div className="guide-site-ready">
+          <div className="guide-site-view">
+            <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
+              <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={null} />
+            </Suspense>
+          </div>
+          {siteTarget.units.length > 1 ? (
+            <div className="guide-chips" role="group" aria-label="Which unit">
+              {siteTarget.units.map((u, i) => (
+                <button
+                  key={u}
+                  type="button"
+                  className={`guide-chip ${siteUnit === u ? 'guide-chip-on' : ''}`}
+                  aria-pressed={siteUnit === u}
+                  onClick={() => setSiteUnit(siteUnit === u ? null : u)}
+                >
+                  {u} <span className="guide-chip-floor">floor {i + 1}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <label className="guide-site-from">
+            From{' '}
+            <select value={entranceId} onChange={(e) => setEntranceId(e.target.value)}>
+              {BURBANK_SITE.entrances.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+            </select>{' '}
+            · about {sitePlan.lengthMeters} m walk
+          </label>
         </div>
       ) : null}
 
@@ -307,17 +390,17 @@ export function GuideScreen({
       {phase === 'ready' ? (
         <div className="guide-center" role="status">
           <div className="guide-big guide-ready">Ready</div>
-          {steps.length === 0 ? (
+          {guideSteps.length === 0 ? (
             <div className="guide-sub">
               No saved steps for this room yet. Ask the admin to add them, or suggest some from Steps &amp; Photos.
             </div>
           ) : (
             <div className="guide-sub">
-              {steps.length} {steps.length === 1 ? 'step' : 'steps'} saved on this phone. You can go offline now.
+              {guideSteps.length} {guideSteps.length === 1 ? 'step' : 'steps'} saved on this phone. You can go offline now.
               {offlineCopy ? ' (Using the copy saved earlier.)' : ''}
             </div>
           )}
-          {steps.length > 0 && trackingOffered ? (
+          {guideSteps.length > 0 && trackingOffered ? (
             <div className="guide-track-note">
               {consent === 'yes'
                 ? `Your route is recorded while you follow it, until ${formatStopDate(config!.stopDate)}.`
@@ -338,7 +421,7 @@ export function GuideScreen({
               ) : null}
             </div>
           ) : null}
-          {steps.length > 0 ? (
+          {guideSteps.length > 0 ? (
             <button type="button" className="guide-btn guide-btn-main" onClick={pressStart}>
               Start
             </button>
@@ -390,9 +473,15 @@ export function GuideScreen({
             onTouchEnd={onTouchEnd}
           >
             <div className="guide-count">
-              Step {index + 1} of {steps.length}
+              Step {index + 1} of {guideSteps.length}
             </div>
-            {showPlan && plan ? (
+            {current.site !== undefined && siteModel && sitePlan ? (
+              <div className="guide-site-card">
+                <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
+                  <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={current.site} />
+                </Suspense>
+              </div>
+            ) : showPlan && plan ? (
               <div className="guide-plan-card">
                 <PlanView imageUrl={plan.plan.imageUrl} mark={plan.mark} />
               </div>
@@ -402,12 +491,16 @@ export function GuideScreen({
               <div className="guide-nophoto">No photo yet</div>
             )}
             <div className="guide-text">{current.title || `Step ${index + 1}`}</div>
-            {plan ? (
+            {plan && current.site === undefined ? (
               <button type="button" className="guide-link" onClick={() => setShowPlan((v) => !v)}>
                 {showPlan ? 'Show the step photo' : 'Show floor plan'}
               </button>
             ) : null}
-            <div className="guide-hint">Swipe left for the next step, right to go back.</div>
+            <div className="guide-hint">
+              {current.site !== undefined
+                ? 'Drag the 3D view to look around. Swipe the text, or use Next and Back.'
+                : 'Swipe left for the next step, right to go back.'}
+            </div>
           </div>
           <div className="guide-actions">
             <button type="button" className="guide-btn" onClick={() => back()} disabled={index === 0}>

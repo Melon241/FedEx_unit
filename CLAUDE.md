@@ -12,6 +12,8 @@ This file provides guidance when working in this repository.
 - Typecheck: `npm run lint`
 - Development server: `npm run dev` (serves API + Vite SPA on `http://localhost:3000`)
 - Production build & start: `npm run build` then `npm start` (`tsx server.ts --prod`)
+- Tests: `npm test` (route finder for the Burbank 3D guide)
+- Burbank 3D model: `npm run model` regenerates `src/data/burbank-site.json` from `scripts/burbank/build-layout.mjs`, then Blender (`blender` must be on PATH, or run `scripts/burbank/build_model.py` with the full path to `blender.exe`) exports `public/models/burbank.glb`. Lower unit number = floor 1.
 
 ## Environment & Deployment
 - Configure `.env` from `.env.example`. Set `DATABASE_URL` for PostgreSQL/PostGIS persistence and `R2_*` for Cloudflare R2 step photo storage; without them, the server falls back to in-memory storage.

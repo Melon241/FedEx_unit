@@ -7,7 +7,9 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "start": "tsx server.ts --prod",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --import tsx --test src/utils/siteRoute.test.ts",
+    "model": "node scripts/burbank/build-layout.mjs && blender --background --factory-startup --python scripts/burbank/build_model.py -- src/data/burbank-site.json public/models/burbank.glb"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1184.0",
@@ -24,7 +26,8 @@
     "maplibre-gl": "^6.20.0",
     "pg": "^8.23.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "three": "^0.172.0"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -34,6 +37,7 @@
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
+    "@types/three": "^0.172.0",
     "@vitejs/plugin-react": "^4.3.4",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",

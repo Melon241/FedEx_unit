@@ -1,0 +1,369 @@
+/**
+ * Walking routes inside a site (the Burbank complex), from the layout in src/data/burbank-site.json.
+ * Layout points are pixels on the top-down site render: x to the east, y to the south.
+ * The route ends at the edge of the target building; stair and door positions are not known.
+ */
+import { distanceMeters, type Coords } from './geo.ts';
+
+export type Rect = [number, number, number, number];
+export type Pt = [number, number];
+
+export type SiteStack = {
+  id: string;
+  label: string;
+  building: string;
+  rect: Rect;
+  floors: number;
+  /** units[i] is on floor i + 1 (the lower number is floor 1) */
+  units: number[];
+};
+export type SiteSolid = { id: string; label: string; rect: Rect; floors: number };
+export type SiteEntrance = { id: string; name: string; point: Pt };
+
+export type Site = {
+  name: string;
+  center: Coords;
+  scale: number;
+  origin: Pt;
+  floorHeight: number;
+  walkArea: Rect;
+  stacks: SiteStack[];
+  solids: SiteSolid[];
+  pool: { fence: Rect; water: Rect; spa: [number, number, number] };
+  entrances: SiteEntrance[];
+};
+
+/** What a pin points at in the site: a stack of units, or another building such as the rec room. */
+export type SiteTarget = {
+  id: string;
+  label: string;
+  rect: Rect;
+  floors: number;
+  /** Units from floor 1 up; empty for buildings without units */
+  units: number[];
+  /** Set when the pin names one unit only */
+  unit: number | null;
+};
+
+const normalise = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
+
+export const matchPinTarget = (site: Site, name: string): SiteTarget | null => {
+  const numbers = (name.match(/\d+/g) ?? []).map(Number);
+  if (numbers.length === 0) {
+    const key = normalise(name);
+    const solid = key ? site.solids.find((s) => s.label && normalise(s.label) === key) : undefined;
+    return solid ? { id: solid.id, label: solid.label, rect: solid.rect, floors: solid.floors, units: [], unit: null } : null;
+  }
+  const stack = site.stacks.find((s) => numbers.every((n) => s.units.includes(n)));
+  if (!stack) return null;
+  return {
+    id: stack.id,
+    label: stack.label,
+    rect: stack.rect,
+    floors: stack.floors,
+    units: stack.units,
+    unit: numbers.length === 1 ? numbers[0] : null,
+  };
+};
+
+/** True when the pin is a unit or building of this site and lies within 1 km of it. */
+export const pinInSite = (site: Site, pin: { name: string; latitude: number; longitude: number }) =>
+  matchPinTarget(site, pin.name) !== null && distanceMeters(site.center, pin) <= 1000;
+
+// ------------------------------------------------------------------ grid
+
+export type Grid = { cell: number; cols: number; rows: number; x0: number; y0: number; blocked: Uint8Array };
+
+/** Blocks buildings (grown by `padPx` so routes keep off the walls) and the pool. */
+export const buildGrid = (site: Site, cell = 4, padPx = 3): Grid => {
+  const [x0, y0, x1, y1] = site.walkArea;
+  const cols = Math.ceil((x1 - x0) / cell);
+  const rows = Math.ceil((y1 - y0) / cell);
+  const blocked = new Uint8Array(cols * rows);
+  const block = ([a, b, c, d]: Rect, pad = padPx) => {
+    const c0 = Math.max(0, Math.floor((a - pad - x0) / cell));
+    const c1 = Math.min(cols - 1, Math.floor((c + pad - x0) / cell));
+    const r0 = Math.max(0, Math.floor((b - pad - y0) / cell));
+    const r1 = Math.min(rows - 1, Math.floor((d + pad - y0) / cell));
+    for (let r = r0; r <= r1; r++) for (let c2 = c0; c2 <= c1; c2++) blocked[r * cols + c2] = 1;
+  };
+  for (const s of site.stacks) block(s.rect);
+  for (const s of site.solids) block(s.rect);
+  // The pool fence is thin, so no padding: the sun deck path beside it stays open
+  block(site.pool.fence, 0);
+  return { cell, cols, rows, x0, y0, blocked };
+};
+
+export const cellOf = (g: Grid, [x, y]: Pt): number => {
+  const c = Math.min(g.cols - 1, Math.max(0, Math.floor((x - g.x0) / g.cell)));
+  const r = Math.min(g.rows - 1, Math.max(0, Math.floor((y - g.y0) / g.cell)));
+  return r * g.cols + c;
+};
+const centreOf = (g: Grid, i: number): Pt => [
+  g.x0 + ((i % g.cols) + 0.5) * g.cell,
+  g.y0 + (Math.floor(i / g.cols) + 0.5) * g.cell,
+];
+export const isBlocked = (g: Grid, i: number) => g.blocked[i] === 1;
+
+const rectDistance = ([x, y]: Pt, [a, b, c, d]: Rect) => {
+  const dx = Math.max(a - x, 0, x - c);
+  const dy = Math.max(b - y, 0, y - d);
+  return Math.hypot(dx, dy);
+};
+
+/** Nearest open cell to a point, for starts that land on a wall. */
+const nearestOpen = (g: Grid, start: number): number | null => {
+  if (!isBlocked(g, start)) return start;
+  const seen = new Uint8Array(g.blocked.length);
+  const queue = [start];
+  seen[start] = 1;
+  for (let q = 0; q < queue.length; q++) {
+    const i = queue[q];
+    if (!isBlocked(g, i)) return i;
+    const c = i % g.cols;
+    for (const n of [i - g.cols, i + g.cols, c > 0 ? i - 1 : -1, c < g.cols - 1 ? i + 1 : -1]) {
+      if (n >= 0 && n < g.blocked.length && !seen[n]) {
+        seen[n] = 1;
+        queue.push(n);
+      }
+    }
+  }
+  return null;
+};
+
+/** Binary min-heap keyed by f-score, holding cell indices. */
+class Heap {
+  private items: number[] = [];
+  constructor(private score: Float64Array) {}
+  get size() {
+    return this.items.length;
+  }
+  push(i: number) {
+    const a = this.items;
+    a.push(i);
+    let k = a.length - 1;
+    while (k > 0) {
+      const p = (k - 1) >> 1;
+      if (this.score[a[p]] <= this.score[a[k]]) break;
+      [a[p], a[k]] = [a[k], a[p]];
+      k = p;
+    }
+  }
+  pop(): number {
+    const a = this.items;
+    const top = a[0];
+    const last = a.pop()!;
+    if (a.length > 0) {
+      a[0] = last;
+      let k = 0;
+      for (;;) {
+        const l = 2 * k + 1;
+        const r = l + 1;
+        let m = k;
+        if (l < a.length && this.score[a[l]] < this.score[a[m]]) m = l;
+        if (r < a.length && this.score[a[r]] < this.score[a[m]]) m = r;
+        if (m === k) break;
+        [a[m], a[k]] = [a[k], a[m]];
+        k = m;
+      }
+    }
+    return top;
+  }
+}
+
+/** Straight line between two points stays on open cells. */
+const clearLine = (g: Grid, a: Pt, b: Pt) => {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const steps = Math.max(1, Math.ceil(len / (g.cell / 2)));
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps;
+    if (isBlocked(g, cellOf(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]))) return false;
+  }
+  return true;
+};
+
+/**
+ * Shortest walk from a point to within `reachPx` of a building rect, as a few straight legs.
+ * Returns layout points, or null when the building cannot be reached.
+ */
+export const findRoute = (g: Grid, from: Pt, target: Rect, reachPx = 16): Pt[] | null => {
+  const start = nearestOpen(g, cellOf(g, from));
+  if (start === null) return null;
+  const n = g.blocked.length;
+  const gScore = new Float64Array(n).fill(Infinity);
+  const fScore = new Float64Array(n).fill(Infinity);
+  const prev = new Int32Array(n).fill(-1);
+  const closed = new Uint8Array(n);
+  const heap = new Heap(fScore);
+  gScore[start] = 0;
+  fScore[start] = rectDistance(centreOf(g, start), target);
+  heap.push(start);
+  let goal = -1;
+  const diag = Math.SQRT2 * g.cell;
+  while (heap.size > 0) {
+    const i = heap.pop();
+    if (closed[i]) continue;
+    closed[i] = 1;
+    if (rectDistance(centreOf(g, i), target) <= reachPx) {
+      goal = i;
+      break;
+    }
+    const c = i % g.cols;
+    const r = Math.floor(i / g.cols);
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nr < 0 || nc >= g.cols || nr >= g.rows) continue;
+        const j = nr * g.cols + nc;
+        if (closed[j] || g.blocked[j]) continue;
+        // No cutting corners past a wall
+        if (dr && dc && (g.blocked[r * g.cols + nc] || g.blocked[nr * g.cols + c])) continue;
+        const tentative = gScore[i] + (dr && dc ? diag : g.cell);
+        if (tentative < gScore[j]) {
+          gScore[j] = tentative;
+          fScore[j] = tentative + rectDistance(centreOf(g, j), target);
+          prev[j] = i;
+          heap.push(j);
+        }
+      }
+    }
+  }
+  if (goal < 0) return null;
+
+  const cells: Pt[] = [];
+  for (let i = goal; i >= 0; i = prev[i]) cells.push(centreOf(g, i));
+  cells.reverse();
+  cells[0] = isBlocked(g, cellOf(g, from)) ? cells[0] : from;
+
+  // Keep only the corners: jump to the farthest point still in a straight clear line
+  const legs: Pt[] = [cells[0]];
+  let k = 0;
+  while (k < cells.length - 1) {
+    let far = k + 1;
+    for (let j = cells.length - 1; j > k + 1; j--) {
+      if (clearLine(g, cells[k], cells[j])) {
+        far = j;
+        break;
+      }
+    }
+    legs.push(cells[far]);
+    k = far;
+  }
+  return legs;
+};
+
+// ------------------------------------------------------------------ steps
+
+export type GuideStepKind = 'walk' | 'arrive' | 'stairs' | 'unit';
+export type SiteGuideStep = {
+  kind: GuideStepKind;
+  title: string;
+  /** Route points this step covers (indices into the plan's path) */
+  from: number;
+  to: number;
+  /** Floor to show cut open, for the stairs and unit steps */
+  floor: number | null;
+};
+export type SiteGuidePlan = {
+  path: Pt[];
+  steps: SiteGuideStep[];
+  lengthMeters: number;
+  entrance: SiteEntrance;
+  target: SiteTarget;
+  unit: number | null;
+};
+
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+/** Compass bearing in degrees, clockwise from north, of a move in layout pixels (y down). */
+const heading = (a: Pt, b: Pt) => ((Math.atan2(b[0] - a[0], -(b[1] - a[1])) * 180) / Math.PI + 360) % 360;
+const compass = (deg: number) => COMPASS[Math.round(deg / 45) % 8];
+const turnBetween = (fromDeg: number, toDeg: number) => ((toDeg - fromDeg + 540) % 360) - 180;
+
+const roundMeters = (m: number) => (m >= 20 ? Math.round(m / 5) * 5 : Math.max(1, Math.round(m)));
+const turnWords = (diff: number) => {
+  const side = diff > 0 ? 'right' : 'left';
+  const a = Math.abs(diff);
+  if (a < 20) return 'Keep going';
+  if (a < 50) return `Bear ${side}`;
+  if (a < 140) return `Turn ${side}`;
+  return 'Turn around';
+};
+
+const floorWord = (floor: number) => `floor ${floor}`;
+const unitList = (units: number[]) => units.map((u, i) => `${u} on ${floorWord(i + 1)}`).join(', ');
+
+export const planGuide = (
+  site: Site,
+  g: Grid,
+  target: SiteTarget,
+  unit: number | null,
+  entranceId: string
+): SiteGuidePlan | null => {
+  const entrance = site.entrances.find((e) => e.id === entranceId) ?? site.entrances[0];
+  if (!entrance) return null;
+  const path = findRoute(g, entrance.point, target.rect);
+  if (!path) return null;
+
+  // Fold legs too short to mention into the next one
+  const minPx = 3 / site.scale;
+  const pts: Pt[] = [path[0]];
+  for (let i = 1; i < path.length; i++) {
+    const last = pts[pts.length - 1];
+    const isEnd = i === path.length - 1;
+    if (!isEnd && Math.hypot(path[i][0] - last[0], path[i][1] - last[1]) < minPx) continue;
+    pts.push(path[i]);
+  }
+  if (pts.length < 2) pts.push(path[path.length - 1]);
+
+  const steps: SiteGuideStep[] = [];
+  let total = 0;
+  let lastHeading = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const meters = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) * site.scale;
+    total += meters;
+    const h = heading(pts[i], pts[i + 1]);
+    const dist = `${roundMeters(meters)} m`;
+    const title =
+      i === 0
+        ? `Start at the ${entrance.name}. Walk ${dist} ${compass(h)}.`
+        : `${turnWords(turnBetween(lastHeading, h))} and walk ${dist} ${compass(h)}.`;
+    steps.push({ kind: 'walk', title, from: i, to: i + 1, floor: null });
+    lastHeading = h;
+  }
+
+  const end = pts[pts.length - 1];
+  const [a, b, c, d] = target.rect;
+  const toBuilding = heading(end, [(a + c) / 2, (b + d) / 2]);
+  const diff = turnBetween(lastHeading, toBuilding);
+  const side = Math.abs(diff) < 35 ? 'straight ahead' : Math.abs(diff) > 145 ? 'behind you' : `on your ${diff > 0 ? 'right' : 'left'}`;
+  const name = target.units.length ? `Building ${target.label}` : target.label;
+  const last = pts.length - 1;
+  steps.push({ kind: 'arrive', title: `${name} is ${side}.`, from: last, to: last, floor: null });
+
+  const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
+  if (target.units.length) {
+    if (floor > 1) {
+      steps.push({ kind: 'stairs', title: `Take the stairs up to ${floorWord(floor)}.`, from: last, to: last, floor });
+    }
+    steps.push({
+      kind: 'unit',
+      title:
+        floor > 0
+          ? `Unit ${unit}, ${floorWord(floor)}. You have arrived.`
+          : `Your unit is in this building: ${unitList(target.units)}.`,
+      from: last,
+      to: last,
+      floor: floor > 0 ? floor : null,
+    });
+  }
+
+  return { path: pts, steps, lengthMeters: Math.round(total), entrance, target, unit: floor > 0 ? unit : null };
+};
+
+/** Layout pixels to 3D metres: x east, z south (matches the Blender export). */
+export const toWorld = (site: Site, [x, y]: Pt): { x: number; z: number } => ({
+  x: (x - site.origin[0]) * site.scale,
+  z: (y - site.origin[1]) * site.scale,
+});
