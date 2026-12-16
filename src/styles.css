@@ -2462,6 +2462,25 @@ textarea::placeholder {
   font-weight: 700;
 }
 
+.guide-where-btn {
+  display: block;
+  margin: 8px auto 0;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 3px solid var(--ink);
+  border-radius: 4px;
+  background: var(--blue);
+  color: var(--paint);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.guide-where-note {
+  margin-top: 6px;
+  color: var(--ink);
+}
+
 /* Search inside a complex: "Burbank ✕" chip in front of the search text */
 .search-field-chip {
   display: flex;

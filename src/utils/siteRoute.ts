@@ -2,6 +2,8 @@
  * Walking routes inside a site (the Burbank complex), from the layout in src/data/burbank-site.json.
  * Layout points are pixels on the top-down site render: x to the east, y to the south.
  * The route ends at the edge of the target building; stair and door positions are not known.
+ * Routes stay in the courtyard inside the outer ring of buildings (`interior`): outside that ring
+ * is the road around the complex. The Rec Room is walked through, from the front gate.
  */
 import { distanceMeters, type Coords } from './geo.ts';
 
@@ -17,7 +19,14 @@ export type SiteStack = {
   /** units[i] is on floor i + 1 (the lower number is floor 1) */
   units: number[];
 };
-export type SiteSolid = { id: string; label: string; rect: Rect; floors: number };
+export type SiteSolid = {
+  id: string;
+  label: string;
+  rect: Rect;
+  floors: number;
+  /** A roof on posts that people walk through, like the Rec Room at the front gate */
+  passThrough?: boolean;
+};
 export type SiteEntrance = { id: string; name: string; point: Pt };
 
 export type Site = {
@@ -27,6 +36,10 @@ export type Site = {
   origin: Pt;
   floorHeight: number;
   walkArea: Rect;
+  /** Courtyard outline inside the outer ring of buildings; routes stay inside it */
+  interior?: Pt[];
+  /** Open ground outside the courtyard on a way in, such as the gate to the Rec Room */
+  passages?: { id: string; rect: Rect }[];
   stacks: SiteStack[];
   solids: SiteSolid[];
   pool: { fence: Rect; water: Rect; spa: [number, number, number] };
@@ -76,12 +89,45 @@ export const pinInSite = (site: Site, pin: { name: string; latitude: number; lon
 
 export type Grid = { cell: number; cols: number; rows: number; x0: number; y0: number; blocked: Uint8Array };
 
-/** Blocks buildings (grown by `padPx` so routes keep off the walls) and the pool. */
+const inRect = ([x, y]: Pt, [a, b, c, d]: Rect) => x >= a && x <= c && y >= b && y <= d;
+
+/** Point in polygon, by counting edge crossings of a ray to the east. */
+const inPolygon = ([x, y]: Pt, poly: Pt[]) => {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+};
+
+/** Ground a route may use, before buildings: the courtyard, the ways in, and walk-through roofs. */
+export const isWalkableGround = (site: Site, p: Pt) => {
+  if (!inRect(p, site.walkArea)) return false;
+  if (!site.interior) return true;
+  return (
+    inPolygon(p, site.interior) ||
+    (site.passages ?? []).some((pa) => inRect(p, pa.rect)) ||
+    site.solids.some((s) => s.passThrough && inRect(p, s.rect))
+  );
+};
+
+/**
+ * Blocks everything outside the courtyard and its ways in, then buildings (grown by `padPx` so
+ * routes keep off the walls) and the pool. Walk-through roofs stay open.
+ */
 export const buildGrid = (site: Site, cell = 4, padPx = 3): Grid => {
   const [x0, y0, x1, y1] = site.walkArea;
   const cols = Math.ceil((x1 - x0) / cell);
   const rows = Math.ceil((y1 - y0) / cell);
   const blocked = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const centre: Pt = [x0 + (c + 0.5) * cell, y0 + (r + 0.5) * cell];
+      if (!isWalkableGround(site, centre)) blocked[r * cols + c] = 1;
+    }
+  }
   const block = ([a, b, c, d]: Rect, pad = padPx) => {
     const c0 = Math.max(0, Math.floor((a - pad - x0) / cell));
     const c1 = Math.min(cols - 1, Math.floor((c + pad - x0) / cell));
@@ -90,7 +136,7 @@ export const buildGrid = (site: Site, cell = 4, padPx = 3): Grid => {
     for (let r = r0; r <= r1; r++) for (let c2 = c0; c2 <= c1; c2++) blocked[r * cols + c2] = 1;
   };
   for (const s of site.stacks) block(s.rect);
-  for (const s of site.solids) block(s.rect);
+  for (const s of site.solids) if (!s.passThrough) block(s.rect);
   // The pool fence is thin, so no padding: the sun deck path beside it stays open
   block(site.pool.fence, 0);
   return { cell, cols, rows, x0, y0, blocked };
@@ -272,6 +318,7 @@ export type SiteGuidePlan = {
   path: Pt[];
   steps: SiteGuideStep[];
   lengthMeters: number;
+  /** Where the route starts: an entrance, or the driver's own spot ("here") */
   entrance: SiteEntrance;
   target: SiteTarget;
   unit: number | null;
@@ -296,16 +343,62 @@ const turnWords = (diff: number) => {
 const floorWord = (floor: number) => `floor ${floor}`;
 const unitList = (units: number[]) => units.map((u, i) => `${u} on ${floorWord(i + 1)}`).join(', ');
 
+/** Start a route at an entrance (by id), or at a point in the courtyard: the driver's own spot. */
+export type RouteStart = string | { here: Pt };
+
+const HERE_ID = 'here';
+
+/**
+ * The part of a building block that lines up with one stack, through the whole block. A unit in
+ * the back row of the North block faces the road, so the route goes to the courtyard side of it.
+ */
+const blockColumn = (site: Site, target: SiteTarget): Rect | null => {
+  const stack = site.stacks.find((s) => s.id === target.id);
+  if (!stack) return null;
+  const block = site.stacks.filter((s) => s.building === stack.building);
+  if (block.length < 2) return null;
+  const [a, , c] = stack.rect;
+  return [a, Math.min(...block.map((s) => s.rect[1])), c, Math.max(...block.map((s) => s.rect[3]))];
+};
+
+/** Walk-through roof a straight leg passes under, for "through the Rec Room". */
+const passesThrough = (site: Site, a: Pt, b: Pt) =>
+  site.solids.find((s) => {
+    if (!s.passThrough) return false;
+    for (let k = 1; k < 10; k++) {
+      const t = k / 10;
+      if (inRect([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], s.rect)) return true;
+    }
+    return false;
+  });
+
+const titleCase = (s: string) => s.toLowerCase().replace(/\b[a-z]/g, (m) => m.toUpperCase());
+
 export const planGuide = (
   site: Site,
   g: Grid,
   target: SiteTarget,
   unit: number | null,
-  entranceId: string
+  start: RouteStart
 ): SiteGuidePlan | null => {
-  const entrance = site.entrances.find((e) => e.id === entranceId) ?? site.entrances[0];
+  const entrance: SiteEntrance | undefined =
+    typeof start === 'string'
+      ? (site.entrances.find((e) => e.id === start) ?? site.entrances[0])
+      : { id: HERE_ID, name: 'your spot', point: start.here };
   if (!entrance) return null;
-  const path = findRoute(g, entrance.point, target.rect);
+  // Buildings on the outer ring may face the road: then go to the nearest courtyard spot
+  let path = findRoute(g, entrance.point, target.rect);
+  let faces: 'courtyard' | 'back-row' | 'road' = 'courtyard';
+  if (!path) {
+    const column = blockColumn(site, target);
+    path = column ? findRoute(g, entrance.point, column) : null;
+    if (path) faces = 'back-row';
+  }
+  for (const reach of [40, 80, 160]) {
+    if (path) break;
+    path = findRoute(g, entrance.point, target.rect, reach);
+    if (path) faces = 'road';
+  }
   if (!path) return null;
 
   // Fold legs too short to mention into the next one
@@ -327,10 +420,14 @@ export const planGuide = (
     total += meters;
     const h = heading(pts[i], pts[i + 1]);
     const dist = `${roundMeters(meters)} m`;
+    const through = passesThrough(site, pts[i], pts[i + 1]);
+    const way = `${dist} ${compass(h)}${through ? ` through the ${titleCase(through.label)}` : ''}`;
     const title =
       i === 0
-        ? `Start at the ${entrance.name}. Walk ${dist} ${compass(h)}.`
-        : `${turnWords(turnBetween(lastHeading, h))} and walk ${dist} ${compass(h)}.`;
+        ? entrance.id === HERE_ID
+          ? `Start where you are. Walk ${way}.`
+          : `Start at the ${entrance.name}. Walk ${way}.`
+        : `${turnWords(turnBetween(lastHeading, h))} and walk ${way}.`;
     steps.push({ kind: 'walk', title, from: i, to: i + 1, floor: null });
     lastHeading = h;
   }
@@ -342,7 +439,13 @@ export const planGuide = (
   const side = Math.abs(diff) < 35 ? 'straight ahead' : Math.abs(diff) > 145 ? 'behind you' : `on your ${diff > 0 ? 'right' : 'left'}`;
   const name = target.units.length ? `Building ${target.label}` : target.label;
   const last = pts.length - 1;
-  steps.push({ kind: 'arrive', title: `${name} is ${side}.`, from: last, to: last, floor: null });
+  const arriveTitle =
+    faces === 'back-row'
+      ? `${name} is in the back row of this block, ${side}. Its doors face the road outside.`
+      : faces === 'road'
+        ? `${name} is ${side}, past the courtyard. Its doors face the road outside.`
+        : `${name} is ${side}.`;
+  steps.push({ kind: 'arrive', title: arriveTitle, from: last, to: last, floor: null });
 
   const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
   if (target.units.length) {
@@ -362,6 +465,48 @@ export const planGuide = (
   }
 
   return { path: pts, steps, lengthMeters: Math.round(total), entrance, target, unit: floor > 0 ? unit : null };
+};
+
+// ------------------------------------------------------------------ where am I
+
+const M_PER_DEG_LAT = 110_540;
+const mPerDegLng = (lat: number) => 111_320 * Math.cos((lat * Math.PI) / 180);
+
+/** GPS position to layout pixels, using the site centre as the layout origin (north up). */
+export const layoutFromCoords = (site: Site, p: Coords): Pt => [
+  site.origin[0] + ((p.longitude - site.center.longitude) * mPerDegLng(site.center.latitude)) / site.scale,
+  site.origin[1] - ((p.latitude - site.center.latitude) * M_PER_DEG_LAT) / site.scale,
+];
+
+export type WhereAmI =
+  /** In the courtyard: the route can start here. `near` names the closest building. */
+  | { status: 'inside'; point: Pt; near: string | null }
+  /** Near the complex but not in the courtyard, e.g. on the road around it */
+  | { status: 'outside'; meters: number }
+  | { status: 'far'; meters: number };
+
+/** How close "near the complex" is: about the size of the site plus the roads around it */
+const NEAR_COMPLEX_M = 250;
+
+export const whereAmI = (site: Site, g: Grid, p: Coords): WhereAmI => {
+  const meters = distanceMeters(site.center, p);
+  if (meters > NEAR_COMPLEX_M) return { status: 'far', meters };
+  const point = layoutFromCoords(site, p);
+  if (!isWalkableGround(site, point) || inRect(point, site.passages?.[0]?.rect ?? [0, 0, -1, -1])) {
+    return { status: 'outside', meters };
+  }
+  // A spot on a wall (GPS is a few metres off) still counts: the route starts from the nearest open ground
+  if (nearestOpen(g, cellOf(g, point)) === null) return { status: 'outside', meters };
+  let near: string | null = null;
+  let best = Infinity;
+  for (const s of [...site.stacks, ...site.solids]) {
+    const d = rectDistance(point, s.rect);
+    if (d < best && (s.label || 'units' in s)) {
+      best = d;
+      near = 'units' in s ? `Building ${s.label}` : titleCase(s.label);
+    }
+  }
+  return { status: 'inside', point, near: best * site.scale <= 25 ? near : null };
 };
 
 /** Layout pixels to 3D metres: x east, z south (matches the Blender export). */

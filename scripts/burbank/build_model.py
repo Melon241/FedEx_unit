@@ -1,7 +1,7 @@
 """Builds the Burbank complex 3D model from src/data/burbank-site.json and exports a GLB.
 
-Run with Blender 4.x (no window opens):
-  "C:/Program Files/Blender Foundation/Blender 4.3/blender.exe" --background --factory-startup \
+Run with Blender 4.3 or later, last built with 5.3 (no window opens):
+  "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe" --background --factory-startup \
       --python scripts/burbank/build_model.py -- src/data/burbank-site.json public/models/burbank.glb [preview.png]
 
 Every unit on every floor is its own object named unit_<number> (unit_48, unit_217), so the app
@@ -307,17 +307,36 @@ for st in site["stacks"]:
     roof_text = str(st["units"][0]) if st["floors"] >= 3 else st["label"]
     label_object(sid, roof_text, x0, y0, x1, y1, top + 0.45)
 
+POST_PX = 0.35 / S  # half a post, in pixels
+
+
+def add_posts(b, x0, y0, x1, y1, top):
+    """Posts round the edge of a walk-through roof, about every 4 m, with open space between."""
+    step = 4.0 / S
+    xs = [x0 + POST_PX + i * (x1 - x0 - 2 * POST_PX) / max(1, round((x1 - x0) / step)) for i in range(round((x1 - x0) / step) + 1)]
+    ys = [y0 + POST_PX + i * (y1 - y0 - 2 * POST_PX) / max(1, round((y1 - y0) / step)) for i in range(round((y1 - y0) / step) + 1)]
+    spots = {(x, y) for x in xs for y in (ys[0], ys[-1])} | {(x, y) for y in ys for x in (xs[0], xs[-1])}
+    for x, y in spots:
+        b.box(x - POST_PX, y - POST_PX, x + POST_PX, y + POST_PX, 0.0, top - 0.04, M["trim"])
+
+
 for so in site["solids"]:
     x0, y0, x1, y1 = so["rect"]
     top = so["floors"] * H
     b = Batch(f"building_{so['id']}")
-    b.box(x0, y0, x1, y1, 0.0, top - 0.04, M["wall"], grow=-0.06)
+    if so.get("passThrough"):
+        # People walk through the Rec Room from the front gate: a paved floor and a roof on posts
+        b.box(x0, y0, x1, y1, 0.0, 0.05, M["walk"])
+        add_posts(b, x0, y0, x1, y1, top)
+    else:
+        b.box(x0, y0, x1, y1, 0.0, top - 0.04, M["wall"], grow=-0.06)
     b.finish()
     roof = Batch(f"roof_{so['id']}")
     roof.box(x0, y0, x1, y1, top, top + 0.45, M["roof"], grow=0.25 if so["label"] else 0.0)
     roof.finish()
     if so["label"]:
-        add_windows(x0, y0, x1, y1, so["floors"])
+        if not so.get("passThrough"):
+            add_windows(x0, y0, x1, y1, so["floors"])
         label_object(so["id"], so["label"], x0, y0, x1, y1, top + 0.45)
 
 trim.finish()

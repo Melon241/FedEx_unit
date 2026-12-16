@@ -105,8 +105,11 @@ The **Target** banner appears.
 
 **Complexes with a 3D model (for example Burbank).** Before you press Start, Guide me shows a 3D view of the site with your route drawn on it.
 - If the building has several units, tap the **unit chip** you want. Each chip shows its floor.
-- Pick the entrance you're starting from in **From**. The app shows roughly how far the walk is.
-- During the steps, drag the 3D view to look around.
+- **Where am I?** checks your GPS. If you're in the courtyard, the route starts where you're standing ("Where I am now") and the 3D view shows you as a blue dot. If you're on the road outside the buildings, the route starts at the front gate. Guide me also does this once by itself when it opens.
+- Or pick a start yourself in **From**: the front gate or the east parking. The app shows roughly how far the walk is.
+- From the front gate you walk **through the Rec Room**: it's the way in, an open roof on posts.
+- Routes stay in the courtyard inside the ring of buildings, never on the road around the complex. A few units, such as the back row of the North block, have their doors on the road side. The guide takes you to the courtyard side and says so.
+- During the steps, drag the 3D view to look around. The blue dot follows you.
 
 **When your route is recorded,** a red **Recording your route** strip shows at the top. Recording only happens while the guide is open and you're within 1.5 km of the destination. It stops after 3 hours, or when you leave that area. If you lose signal, the recording is saved on the phone and sent when you're back online.
 

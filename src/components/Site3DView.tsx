@@ -11,6 +11,8 @@ type Props = {
   plan: SiteGuidePlan | null;
   /** Step of plan.steps to frame; null shows the whole route */
   stepIndex: number | null;
+  /** The driver's live GPS spot in layout pixels, shown as a blue dot; null hides it */
+  you?: Pt | null;
 };
 
 type Frame = { pos: THREE.Vector3; target: THREE.Vector3 };
@@ -20,6 +22,7 @@ const COLOR_ROUTE = 0x2f7dff;
 const COLOR_LEG = 0xff7a1a;
 const COLOR_UNIT = 0xff7a1a;
 const COLOR_STACK = 0xffe2a8;
+const COLOR_YOU = 0x0b4ea2;
 
 /**
  * Camera spot that keeps every point on screen, looking along `viewDir` (from the camera towards
@@ -93,7 +96,7 @@ const tube = (points: THREE.Vector3[], radius: number, color: number, opacity: n
   return new THREE.Mesh(geometry, material);
 };
 
-export default function Site3DView({ site, model, plan, stepIndex }: Props) {
+export default function Site3DView({ site, model, plan, stepIndex, you = null }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const compassRef = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -110,6 +113,7 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
     arrowLine: Polyline | null;
     marker: THREE.Mesh;
     markerBaseY: number;
+    youDot: THREE.Group;
     tween: { from: Frame; to: Frame; start: number; ms: number } | null;
     restore: Array<() => void>;
   } | null>(null);
@@ -162,6 +166,22 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
     marker.visible = false;
     scene.add(marker);
 
+    // "You are here": a blue dot with a pale ring, like a map app
+    const youDot = new THREE.Group();
+    const youMat = new THREE.MeshStandardMaterial({ color: COLOR_YOU, emissive: COLOR_YOU, emissiveIntensity: 0.5 });
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.9, 20, 12), youMat);
+    dot.position.y = 0.9;
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.4, 2.6, 32),
+      new THREE.MeshBasicMaterial({ color: COLOR_YOU, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.12;
+    ring.name = 'you-ring';
+    youDot.add(dot, ring);
+    youDot.visible = false;
+    scene.add(youDot);
+
     const byName = new Map<string, THREE.Object3D>();
     world.current = {
       scene,
@@ -173,6 +193,7 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
       arrowLine: null,
       marker,
       markerBaseY: 0,
+      youDot,
       tween: null,
       restore: [],
     };
@@ -188,6 +209,17 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
             o.receiveShadow = true;
           }
         });
+        // Walk-through roofs (the Rec Room) are see-through, so the route under them shows
+        for (const so of site.solids) {
+          if (!so.passThrough) continue;
+          const roof = byName.get(`roof_${so.id}`) as THREE.Mesh | undefined;
+          if (!roof?.isMesh) continue;
+          const glass = (roof.material as THREE.MeshStandardMaterial).clone();
+          glass.transparent = true;
+          glass.opacity = 0.35;
+          glass.depthWrite = false;
+          roof.material = glass;
+        }
         scene.add(gltf.scene);
         setReady(true);
       },
@@ -229,6 +261,10 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
         });
       }
       if (w.marker.visible) w.marker.position.y = w.markerBaseY + Math.sin(now / 300) * 0.5;
+      if (w.youDot.visible) {
+        const k = 1 + ((now / 1200) % 1) * 0.8;
+        w.youDot.children[1].scale.set(k, k, k);
+      }
       if (compassRef.current) {
         compassRef.current.style.transform = `rotate(${(controls.getAzimuthalAngle() * 180) / Math.PI}deg)`;
       }
@@ -380,6 +416,14 @@ export default function Site3DView({ site, model, plan, stepIndex }: Props) {
       ms: 1100,
     };
   }, [plan, stepIndex, ready, site]);
+
+  // ------------------------------------------------------------ where the driver is
+  useEffect(() => {
+    const w = world.current;
+    if (!w || !ready) return;
+    w.youDot.visible = you !== null;
+    if (you) w.youDot.position.copy(toVec(you, 0));
+  }, [you?.[0], you?.[1], ready]);
 
   // Dragging the 3D view must not count as a swipe to the next step
   const stop = (e: React.TouchEvent | React.PointerEvent) => e.stopPropagation();

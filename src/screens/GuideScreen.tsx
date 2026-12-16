@@ -9,7 +9,18 @@ import { startRun, type ActiveRun, type EndReason, type StartFailure } from '../
 import { getPinPlan, type PlanInfo, type PlanMark } from '../api/plans';
 import { PlanView } from '../components/PlanView';
 import { loadGuidePlan, saveGuidePlan, loadGuideState, loadPhoto, saveGuideState, savePhoto } from '../utils/guideCache';
-import { buildGrid, matchPinTarget, pinInSite, planGuide, type Grid } from '../utils/siteRoute';
+import {
+  buildGrid,
+  layoutFromCoords,
+  matchPinTarget,
+  pinInSite,
+  planGuide,
+  whereAmI,
+  type Grid,
+  type Pt,
+} from '../utils/siteRoute';
+import { useLocation } from '../hooks/useLocation';
+import { distanceMeters, formatDistance } from '../utils/geo';
 import { BURBANK_MODEL_URL, BURBANK_SITE, loadSiteModel, preloadSite3DView } from '../utils/siteModel';
 
 const Site3DView = lazy(() => import('../components/Site3DView'));
@@ -46,6 +57,7 @@ const endText: Partial<Record<EndReason, string>> = {
 };
 
 const SWIPE_PX = 60;
+const HERE = 'here';
 
 /** Saved steps only: custom steps, plus any built-in step the admin gave text or a photo. */
 const savedSteps = (state: StepState): GuideStep[] => {
@@ -110,9 +122,69 @@ export function GuideScreen({
     return Number.isInteger(floor) && floor >= 1 ? (siteTarget.units[floor - 1] ?? null) : null;
   });
   const [entranceId, setEntranceId] = useState(BURBANK_SITE.entrances[0]?.id ?? '');
+  // "Where am I?": the driver's spot in the courtyard, fixed when asked so the route does not jump with GPS
+  const [herePoint, setHerePoint] = useState<Pt | null>(null);
+  const [whereNote, setWhereNote] = useState<string | null>(null);
+  const startChoiceMade = useRef(false);
+  const { location, retryLocation } = useLocation();
+  const gpsFix = location && !location.isFallback ? location.coords : null;
+  // Live dot in the 3D view while near the complex
+  const youPoint = useMemo<Pt | null>(
+    () =>
+      siteTarget && gpsFix && distanceMeters(BURBANK_SITE.center, gpsFix) <= 400
+        ? layoutFromCoords(BURBANK_SITE, gpsFix)
+        : null,
+    [siteTarget, gpsFix?.latitude, gpsFix?.longitude]
+  );
+
+  const locate = useCallback(
+    (asked: boolean) => {
+      if (!gpsFix) {
+        if (asked) {
+          setWhereNote('No GPS fix yet. Allow location for this app, step outside if you can, and try again.');
+          retryLocation();
+        }
+        return;
+      }
+      const where = whereAmI(BURBANK_SITE, siteGrid(), gpsFix);
+      if (where.status === 'inside') {
+        setHerePoint(where.point);
+        setEntranceId(HERE);
+        setWhereNote(
+          `You are in the courtyard${where.near ? `, by ${where.near}` : ''}. The route starts where you are.`
+        );
+      } else if (where.status === 'outside') {
+        setHerePoint(null);
+        setEntranceId('gate');
+        setWhereNote(
+          'You are outside the buildings, on the road. Go in through the front gate and the Rec Room; the route starts there.'
+        );
+      } else if (asked) {
+        setWhereNote(`You are ${formatDistance(where.meters)} from the complex. Pick where you will start.`);
+      }
+    },
+    [gpsFix, retryLocation]
+  );
+
+  // Once, on the first GPS fix: start where the driver is, unless they already picked a start
+  useEffect(() => {
+    if (!siteTarget || !gpsFix || startChoiceMade.current) return;
+    startChoiceMade.current = true;
+    locate(false);
+  }, [siteTarget, gpsFix, locate]);
+
   const sitePlan = useMemo(
-    () => (siteTarget && siteModel ? planGuide(BURBANK_SITE, siteGrid(), siteTarget, siteUnit, entranceId) : null),
-    [siteTarget, siteModel, siteUnit, entranceId]
+    () =>
+      siteTarget && siteModel
+        ? planGuide(
+            BURBANK_SITE,
+            siteGrid(),
+            siteTarget,
+            siteUnit,
+            entranceId === HERE && herePoint ? { here: herePoint } : entranceId
+          )
+        : null,
+    [siteTarget, siteModel, siteUnit, entranceId, herePoint]
   );
 
   useEffect(() => {
@@ -353,7 +425,7 @@ export function GuideScreen({
         <div className="guide-site-ready">
           <div className="guide-site-view">
             <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
-              <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={null} />
+              <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={null} you={youPoint} />
             </Suspense>
           </div>
           {siteTarget.units.length > 1 ? (
@@ -371,17 +443,42 @@ export function GuideScreen({
               ))}
             </div>
           ) : null}
-          <label className="guide-site-from">
-            From{' '}
-            <select value={entranceId} onChange={(e) => setEntranceId(e.target.value)}>
-              {BURBANK_SITE.entrances.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </select>{' '}
+          <div className="guide-site-from">
+            <label>
+              From{' '}
+              <select
+                value={entranceId}
+                onChange={(e) => {
+                  startChoiceMade.current = true;
+                  setEntranceId(e.target.value);
+                  setWhereNote(null);
+                }}
+              >
+                {herePoint ? <option value={HERE}>Where I am now</option> : null}
+                {BURBANK_SITE.entrances.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+            </label>{' '}
             · about {sitePlan.lengthMeters} m walk
-          </label>
+            <button
+              type="button"
+              className="guide-where-btn"
+              onClick={() => {
+                startChoiceMade.current = true;
+                locate(true);
+              }}
+            >
+              Where am I?
+            </button>
+            {whereNote ? (
+              <div className="guide-where-note" role="status">
+                {whereNote}
+              </div>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -497,7 +594,13 @@ export function GuideScreen({
             {current.site !== undefined && siteModel && sitePlan ? (
               <div className="guide-site-card">
                 <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
-                  <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={current.site} />
+                  <Site3DView
+                    site={BURBANK_SITE}
+                    model={siteModel}
+                    plan={sitePlan}
+                    stepIndex={current.site}
+                    you={youPoint}
+                  />
                 </Suspense>
               </div>
             ) : showPlan && plan ? (

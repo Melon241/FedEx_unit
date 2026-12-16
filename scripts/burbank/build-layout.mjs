@@ -110,7 +110,8 @@ const two = [
 for (const [rect, low] of two) stack(rect, [low, low + 1], 'Building ' + label([low, low + 1]));
 
 solids.push({ id: 'office', label: 'OFFICE', rect: [1045, 535, 1082, 617], floors: 1 });
-solids.push({ id: 'rec-room', label: 'REC ROOM', rect: [1077, 826, 1232, 890], floors: 1 });
+// The Rec Room is the way in from the front gate: people walk through it, so it is a roof on posts
+solids.push({ id: 'rec-room', label: 'REC ROOM', rect: [1077, 826, 1232, 890], floors: 1, passThrough: true });
 
 const site = {
   name: 'Burbank complex',
@@ -121,8 +122,19 @@ const site = {
   scale: 0.14,
   origin: [750, 500],
   floorHeight: 3,
-  /** Where people can walk: inside the fence, buildings and the pool excluded */
+  /** Bounds of the route grid */
   walkArea: [235, 5, 1232, 968],
+  /**
+   * Where routes may go: the courtyard inside the outer ring of buildings (the inner faces of the
+   * North block, the west and east rows and the south row). Outside that ring is the road around
+   * the complex, so routes never use it. Buildings inside are still walked around.
+   */
+  interior: [
+    [343, 192], [1232, 192], [1232, 826], [1077, 826], [1077, 812], [707, 812],
+    [707, 862], [590, 862], [590, 893], [415, 893], [415, 250], [343, 250],
+  ],
+  /** Open ground outside the courtyard that still belongs to a way in: gate to the Rec Room */
+  passages: [{ id: 'gate-path', rect: [1180, 885, 1232, 935] }],
   ground: [0, -60, 1500, 1060],
   stacks,
   solids,
@@ -153,10 +165,9 @@ const site = {
     [740, 235], [835, 247], [920, 240], [800, 275], [605, 465], [620, 470], [1043, 495], [625, 740],
     [810, 655], [1105, 210], [320, 850], [318, 925], [1008, 945], [860, 960], [1160, 940],
   ],
+  // Only ways into the courtyard. The north and west parking lie outside the ring, on the road.
   entrances: [
     { id: 'gate', name: 'Front gate (Etiwanda Ave)', point: [1226, 920] },
-    { id: 'west-parking', name: 'West parking', point: [300, 790] },
-    { id: 'north-parking', name: 'North parking', point: [760, 34] },
     { id: 'east-parking', name: 'East parking', point: [1122, 490] },
   ],
 };
