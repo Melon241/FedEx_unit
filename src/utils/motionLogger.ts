@@ -19,11 +19,13 @@ export const requestMotionPermission = (): Promise<boolean> => {
   if (!motion) return Promise.resolve(false);
   if (typeof motion.requestPermission !== 'function') return Promise.resolve(true);
   const orientation = (window as unknown as { DeviceOrientationEvent?: PermissionApi }).DeviceOrientationEvent;
-  const asks = [motion.requestPermission()];
-  if (typeof orientation?.requestPermission === 'function') asks.push(orientation.requestPermission());
-  return Promise.all(asks)
-    .then((answers) => answers.every((a) => a === 'granted'))
-    .catch(() => false);
+  // The compass is asked for in the same tap, but only motion decides. A refused compass leaves
+  // the heading column empty; it must not stop acceleration and rotation from being recorded.
+  const motionAsk = motion.requestPermission();
+  if (typeof orientation?.requestPermission === 'function') {
+    void orientation.requestPermission().catch(() => undefined);
+  }
+  return motionAsk.then((answer) => answer === 'granted').catch(() => false);
 };
 
 /**

@@ -82,6 +82,13 @@ export function GuideScreen({
   const [consent, setConsent] = useState<'yes' | 'no' | null>(driverId ? readConsent(driverId) : null);
   const [recording, setRecording] = useState(false);
   const [motionOn, setMotionOn] = useState(false);
+  const [motionSamples, setMotionSamples] = useState(0);
+
+  useEffect(() => {
+    if (!recording || !motionOn) return;
+    const timer = setInterval(() => setMotionSamples(runRef.current?.motionSamples() ?? 0), 1000);
+    return () => clearInterval(timer);
+  }, [recording, motionOn]);
   const [trackNote, setTrackNote] = useState<string | null>(null);
   const trackingOffered = !!driverId && !!config?.active;
 
@@ -122,6 +129,7 @@ export function GuideScreen({
       }
       runRef.current = started.run;
       setMotionOn(started.motionOn);
+      setMotionSamples(0);
       setRecording(true);
       const first = stepsRef.current[0];
       if (first) started.run.logStep(0, first.key, null, null);
@@ -362,7 +370,12 @@ export function GuideScreen({
         <>
           {recording ? (
             <div className="guide-rec" role="status">
-              <span className="guide-rec-dot" aria-hidden="true" /> Recording your route{motionOn ? '' : ' (location only)'}
+              <span className="guide-rec-dot" aria-hidden="true" /> Recording your route
+              {!motionOn
+                ? ' (location only, motion not allowed)'
+                : motionSamples > 0
+                  ? ` · motion ${motionSamples}`
+                  : ' · waiting for motion'}
             </div>
           ) : trackNote ? (
             <div className="guide-rec guide-rec-off" role="status">

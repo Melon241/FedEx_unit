@@ -12,6 +12,8 @@ export type StartFailure = 'denied' | 'no_gps' | 'too_far' | 'no_storage';
 
 export type ActiveRun = {
   id: string;
+  /** Motion readings recorded so far, so the driver's screen can show that sensors are working */
+  motionSamples: () => number;
   logStep: (
     stepIndex: number,
     stepKey: string,
@@ -174,6 +176,7 @@ export const startRun = async (opts: {
     motionOn: !!motion,
     run: {
       id: record.id,
+      motionSamples: () => motion?.meta().count ?? 0,
       logStep: (stepIndex, stepKey, via, direction) => {
         if (ended) return;
         record.events.push({ type: 'step_shown', stepIndex, stepKey, via, direction, ...now() });
