@@ -47,6 +47,7 @@ type MapDisplayProps = {
   onSelectHouse?: (house: HouseRecord) => void;
   onPinsChanged?: () => Promise<void> | void;
   onInspectPin?: (pin: Pin) => void;
+  onGuidePin?: (pin: Pin) => void;
   inspectionActive?: boolean;
   onViewportChange?: (bounds: ZipBounds) => void;
   onRequestAdd?: (input: {
@@ -134,6 +135,7 @@ export const MapDisplay = ({
   onSelectHouse,
   onPinsChanged,
   onInspectPin,
+  onGuidePin,
   inspectionActive = false,
   onViewportChange,
   onRequestAdd,
@@ -981,7 +983,7 @@ export const MapDisplay = ({
     }
   };
 
-  const inspectDraft = () => {
+  const openDraftPin = (open?: (pin: Pin) => void) => {
     if (!draft?.id) return;
     const pin: Pin = {
       id: draft.id,
@@ -996,7 +998,7 @@ export const MapDisplay = ({
       updatedAt: draft.updatedAt ?? '',
     };
     setDraft(null);
-    onInspectPin?.(pin);
+    open?.(pin);
   };
 
   const buildingNames = Array.from(
@@ -1157,6 +1159,12 @@ export const MapDisplay = ({
             {error ? <div className="form-error">{error}</div> : null}
             {notice && !error ? <div className="info-notice">{notice}</div> : null}
 
+            {draft.id && onGuidePin ? (
+              <button type="button" onClick={() => openDraftPin(onGuidePin)} className="inspect-btn">
+                Guide me
+              </button>
+            ) : null}
+
             <label className="sheet-label" htmlFor="pin-name">
               Name (required)
             </label>
@@ -1262,7 +1270,7 @@ export const MapDisplay = ({
             </div>
 
             {draft.id ? (
-              <button type="button" onClick={inspectDraft} className="inspect-btn">
+              <button type="button" onClick={() => openDraftPin(onInspectPin)} className="inspect-btn">
                 Steps &amp; Photos
               </button>
             ) : null}

@@ -623,6 +623,7 @@ export default function App() {
         onViewportChange={handleViewportChange}
         onPinsChanged={refreshPins}
         onInspectPin={setInspectedPin}
+        onGuidePin={setGuidePin}
         inspectionActive={!!inspectedPin}
         onRequestAdd={async (input) => {
           await createAddRequest(input);
