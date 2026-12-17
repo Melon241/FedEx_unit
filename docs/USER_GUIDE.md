@@ -119,7 +119,8 @@ The **Target** banner appears.
 This shows:
 - The pin's **name, address and notes**: gate codes, which door, where to park.
 - **From your location**: distance and compass direction to the pin.
-- The **floor plan**, if one exists, with the room marked.
+- **Your unit**: the unit you picked in search, with its floor ("Unit 47, floor 1"), and a **Floors** line for the whole building. The lower number is always floor 1, the higher floor 2.
+- The **floor plan**, if one exists, with the room marked. For a complex with a 3D model (Burbank), you get **Where it is** instead: a site map with the building in orange and a chip for each unit and its floor. One uploaded plan can't show which building a unit is in.
 - **Steps to get there.** Use **‹ Prev / Next ›** to move between steps, and tap a photo to view it full screen.
 
 ### 5. Help keep directions accurate

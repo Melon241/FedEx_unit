@@ -316,16 +316,20 @@ export function GuideScreen({
       }
       if (!state) throw new Error('Could not load this room. Check your signal and try again.');
 
-      // The floor plan is optional: a missing or failed plan never blocks the steps
+      // The floor plan is optional: a missing or failed plan never blocks the steps. A mapped
+      // complex (Burbank) has one uploaded plan for every building, which names the wrong one,
+      // so its 3D view is the reference instead.
       let planInfo: { plan: PlanInfo | null; mark: PlanMark | null } | null = null;
-      try {
-        planInfo = await getPinPlan(pin.id);
-        await saveGuidePlan(pin.id, planInfo);
-        if (planInfo.plan && !(await loadPhoto(planInfo.plan.imageUrl))) {
-          await savePhoto(planInfo.plan.imageUrl, await apiFetchBlob(planInfo.plan.imageUrl));
+      if (!siteTarget) {
+        try {
+          planInfo = await getPinPlan(pin.id);
+          await saveGuidePlan(pin.id, planInfo);
+          if (planInfo.plan && !(await loadPhoto(planInfo.plan.imageUrl))) {
+            await savePhoto(planInfo.plan.imageUrl, await apiFetchBlob(planInfo.plan.imageUrl));
+          }
+        } catch {
+          planInfo = await loadGuidePlan<{ plan: PlanInfo | null; mark: PlanMark | null }>(pin.id);
         }
-      } catch {
-        planInfo = await loadGuidePlan<{ plan: PlanInfo | null; mark: PlanMark | null }>(pin.id);
       }
       if (!cancelled) setPlan(planInfo?.plan ? { plan: planInfo.plan, mark: planInfo.mark } : null);
 

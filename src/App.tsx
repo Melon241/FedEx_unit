@@ -811,6 +811,7 @@ export default function App() {
             key={inspectedPin.id}
             pin={inspectedPin}
             role={session.user.role}
+            initialUnit={pickedUnit?.pinId === inspectedPin.id ? pickedUnit.unit : null}
             onClose={() => {
               setInspectedPin(null);
               void refreshPins();

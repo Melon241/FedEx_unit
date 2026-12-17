@@ -3,6 +3,10 @@ import { useLocation } from '../hooks/useLocation';
 import { usePinStepDetails } from '../hooks/usePinStepDetails';
 import { AuthImage } from '../components/AuthImage';
 import { PinPlanCard } from '../components/PinPlanCard';
+import { SiteReferenceCard } from '../components/SiteReferenceCard';
+import { matchPinTarget, pinInSite } from '../utils/siteRoute';
+import { BURBANK_SITE } from '../utils/siteModel';
+import { unitFloors } from '../utils/unitFloors';
 import { bearingDegrees, cardinalDirection, distanceMeters, formatDistance } from '../utils/geo';
 import type { Pin } from '../api/pins';
 import { createDeleteRequest } from '../api/requests';
@@ -10,6 +14,8 @@ import { createDeleteRequest } from '../api/requests';
 type PinDetailScreenProps = {
   pin: Pin;
   role: 'admin' | 'driver';
+  /** Unit picked in search (47 of "47 · 48"), shown with its floor */
+  initialUnit?: number | null;
   onClose: () => void;
 };
 
@@ -22,7 +28,21 @@ type Step = {
 const ARRIVAL_RADIUS_METERS = 20;
 const NEW_STEP_TARGET = '__new-step__';
 
-export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) => {
+export const PinDetailScreen = ({ pin, role, initialUnit = null, onClose }: PinDetailScreenProps) => {
+  // Units in the pin name with their floors: the lower number is floor 1
+  const floors = useMemo(() => unitFloors(pin.name), [pin.name]);
+  // A building of a mapped complex (Burbank): the reference is the site map, not an uploaded plan
+  const siteTarget = useMemo(
+    () => (pinInSite(BURBANK_SITE, pin) ? matchPinTarget(BURBANK_SITE, pin.name) : null),
+    [pin]
+  );
+  const [unit, setUnit] = useState<number | null>(() => {
+    if (initialUnit !== null && floors.some((f) => f.unit === initialUnit)) return initialUnit;
+    if (floors.length === 1) return floors[0].unit;
+    const floor = Number(pin.floor);
+    return Number.isInteger(floor) && floor >= 1 ? (floors[floor - 1]?.unit ?? null) : null;
+  });
+  const unitFloor = floors.find((f) => f.unit === unit)?.floor ?? null;
   const { location, errorMsg } = useLocation();
   const {
     ready,
@@ -249,6 +269,24 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
           <div className="detail-label">Name</div>
           <div className="detail-value">{pin.name}</div>
 
+          {unit !== null && floors.length > 1 ? (
+            <>
+              <div className="detail-label">Your unit</div>
+              <div className="detail-value detail-unit">
+                Unit {unit}, floor {unitFloor}
+              </div>
+            </>
+          ) : null}
+
+          {floors.length > 1 ? (
+            <>
+              <div className="detail-label">Floors</div>
+              <div className="detail-value">
+                {floors.map((f) => `${f.unit} on floor ${f.floor}`).join(', ')}
+              </div>
+            </>
+          ) : null}
+
           <div className="detail-label">Address</div>
           <div className="detail-value">{pin.address?.trim() || 'No address saved'}</div>
 
@@ -274,7 +312,11 @@ export const PinDetailScreen = ({ pin, role, onClose }: PinDetailScreenProps) =>
           {statusNotice ? <div className="info-notice">{statusNotice}</div> : null}
         </div>
 
-        <PinPlanCard pinId={pin.id} role={role} />
+        {siteTarget ? (
+          <SiteReferenceCard site={BURBANK_SITE} target={siteTarget} unit={unit} onUnit={setUnit} />
+        ) : (
+          <PinPlanCard pinId={pin.id} role={role} />
+        )}
 
         <div className="detail-card summary-card">
           <div className="detail-section-title">From your location</div>

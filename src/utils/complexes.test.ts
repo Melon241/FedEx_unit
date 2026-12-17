@@ -1,5 +1,6 @@
 // Run: npm test
 import { test } from 'node:test';
+import { unitFloors } from './unitFloors.ts';
 import assert from 'node:assert/strict';
 import siteJson from '../data/burbank-site.json' with { type: 'json' };
 import type { Site } from './siteRoute.ts';
@@ -58,4 +59,16 @@ test('a bare number waits for a complex; words and addresses do not', () => {
 
 test('words match building names', () => {
   assert.deepEqual(searchComplex(burbank, pins, 'rec').map((h) => h.pin.id), ['e']);
+});
+
+test('units in a pin name: the lower number is floor 1, the higher floor 2', () => {
+  assert.deepEqual(unitFloors('47 · 48'), [
+    { unit: 47, floor: 1 },
+    { unit: 48, floor: 2 },
+  ]);
+  assert.deepEqual(unitFloors('48 · 47').map((f) => f.floor), [1, 2]);
+  assert.deepEqual(unitFloors('48 · 47')[0], { unit: 47, floor: 1 });
+  assert.deepEqual(unitFloors('317 · 117 · 217').map((f) => f.unit), [117, 217, 317]);
+  assert.deepEqual(unitFloors('Suite 140'), []);
+  assert.deepEqual(unitFloors('Rec Room'), []);
 });

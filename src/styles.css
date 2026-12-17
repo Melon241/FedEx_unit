@@ -2532,3 +2532,49 @@ textarea::placeholder {
 .result-complex {
   background: var(--concrete);
 }
+
+/* Unit picked in search, with its floor, on the room screen */
+.detail-unit {
+  font-family: var(--font-sign);
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--green);
+}
+
+/* Site map reference for a mapped complex, with the pin's building filled in */
+.site-ref-name {
+  font-family: var(--font-sign);
+  font-size: 26px;
+  font-weight: 800;
+}
+
+.site-ref-map {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+}
+
+.site-ref-ground { fill: #c9dcb4; }
+.site-ref-court { fill: #e6dcc4; }
+.site-ref-pool { fill: #4fb3e0; }
+.site-ref-bldg { fill: #b9a27c; stroke: #8a7553; stroke-width: 2; }
+.site-ref-target { fill: #ff7a1a; stroke: var(--ink); stroke-width: 6; }
+
+.site-ref-label,
+.site-ref-small,
+.site-ref-north {
+  font-family: var(--font-sign);
+  font-weight: 800;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-linejoin: round;
+}
+
+.site-ref-label { font-size: 46px; fill: var(--ink); stroke-width: 10px; }
+.site-ref-small { font-size: 22px; fill: #3a3a3a; stroke-width: 5px; }
+.site-ref-end { text-anchor: end; }
+.site-ref-north { font-size: 34px; fill: var(--ink); stroke-width: 6px; }
