@@ -2481,6 +2481,23 @@ textarea::placeholder {
   color: var(--ink);
 }
 
+/* Live check against the 3D trail: on it (blue) or off it (red) */
+.guide-trail-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 2px solid var(--blue);
+  border-left-width: 8px;
+  border-radius: 4px;
+  background: var(--paint);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.guide-trail-off {
+  border-color: var(--red);
+  color: var(--red);
+}
+
 /* Search inside a complex: "Burbank ✕" chip in front of the search text */
 .search-field-chip {
   display: flex;

@@ -5,7 +5,8 @@ Run with Blender 4.3 or later, last built with 5.3 (no window opens):
       --python scripts/burbank/build_model.py -- src/data/burbank-site.json public/models/burbank.glb [preview.png]
 
 Every unit on every floor is its own object named unit_<number> (unit_48, unit_217), so the app
-can highlight one unit. Roofs are roof_<stack id>, roof labels label_<stack id>. Everything else
+can highlight one unit. Roofs are roof_<stack id>, roof labels label_<stack id>, stairwells
+stair_<stack id>. Everything else
 (ground, roads, parking, pool, trees) is merged into a few objects to keep the file small.
 
 Blender is Z-up; the glTF exporter turns that into Y-up, so in the app x = east and z = south,
@@ -90,6 +91,8 @@ M = {
     "palm": mat("Palm", srgb("#4d9a44")),
     "plate": mat("LabelPlate", srgb("#ffffff"), rough=0.5),
     "ink": mat("LabelInk", srgb("#1b1b1b")),
+    "stair": mat("Stair", srgb("#cfc8bb")),
+    "rail": mat("Railing", srgb("#3f8f8c"), rough=0.5),
 }
 
 
@@ -289,16 +292,62 @@ def add_windows(x0, y0, x1, y1, floors):
                 windows.box_m(ax - 0.05 + off, ay + inset, ax + 0.05 + off, by - inset, z0, z1, M["window"])
 
 
+STEPS = 16
+TREAD_M = 0.28
+
+
+def add_stairs(b, sx0, sy0, sx1, sy1, height):
+    """Open stairwell in the east end of a building: stairs climb north from the south edge to a
+    landing at the top floor, with a teal railing on the open (east) side, like the street photos."""
+    tread = TREAD_M / S
+    rise = height / STEPS
+    inset = 0.12 / S
+    rail = 0.05 / S
+    for i in range(STEPS):
+        ya, yb = sy1 - (i + 1) * tread, sy1 - i * tread
+        top = (i + 1) * rise
+        b.box(sx0 + inset, ya, sx1 - inset, yb, top - 0.18, top, M["stair"])
+        # Stringers under each tread, so the flight reads as one sloped run
+        b.box(sx0 + inset, ya, sx0 + inset + rail * 2, yb, max(0.0, top - 0.55), top, M["stair"])
+        b.box(sx1 - inset - rail * 2, ya, sx1 - inset, yb, max(0.0, top - 0.55), top, M["stair"])
+        # Handrail on the open side
+        b.box(sx1 - inset - rail, ya, sx1 - inset, yb, top + 0.9, top + 0.98, M["rail"])
+        if i % 4 == 3 or i == 0:
+            b.box(sx1 - inset - rail, ya, sx1 - inset, ya + rail * 2, top, top + 0.98, M["rail"])
+    land_y1 = sy1 - STEPS * tread
+    # Landing at the top floor, the width of the stairwell
+    b.box(sx0, sy0, sx1, land_y1, height - 0.22, height, M["stair"])
+    for x0_, y0_, x1_, y1_ in (
+        (sx1 - inset - rail, sy0, sx1 - inset, land_y1),
+        (sx0, sy0, sx1, sy0 + rail * 2),
+    ):
+        b.box(x0_, y0_, x1_, y1_, height + 0.9, height + 0.98, M["rail"])
+    y = sy0
+    while y < land_y1:
+        b.box(sx1 - inset - rail, y, sx1 - inset, y + rail * 2, height, height + 0.98, M["rail"])
+        y += 1.2 / S
+    # Landing columns down to the ground
+    for cy in (sy0 + rail * 3, land_y1 - rail * 3):
+        b.box(sx1 - inset - rail * 3, cy - rail * 2, sx1 - inset, cy + rail * 2, 0.0, height - 0.22, M["trim"])
+
+
 for st in site["stacks"]:
     x0, y0, x1, y1 = st["rect"]
     sid = st["id"]
+    stair = st.get("stair")
+    # Units stop at the stairwell, which is open through every floor
+    ux1 = stair[0] if stair else x1
     for f, unit in enumerate(st["units"]):
         b = Batch(f"unit_{unit}")
-        b.box(x0, y0, x1, y1, f * H + 0.04, (f + 1) * H - 0.04, M["wall"], grow=-0.06)
+        b.box(x0, y0, ux1, y1, f * H + 0.04, (f + 1) * H - 0.04, M["wall"], grow=-0.06)
         b.finish()
         if f > 0:
-            trim.box(x0, y0, x1, y1, f * H - 0.12, f * H + 0.12, M["trim"], grow=0.05)
-    add_windows(x0, y0, x1, y1, st["floors"])
+            trim.box(x0, y0, ux1, y1, f * H - 0.12, f * H + 0.12, M["trim"], grow=0.05)
+    add_windows(x0, y0, ux1, y1, st["floors"])
+    if stair:
+        sb = Batch(f"stair_{sid}")
+        add_stairs(sb, *stair, (st["floors"] - 1) * H)
+        sb.finish()
     top = st["floors"] * H
     roof = Batch(f"roof_{sid}")
     roof.box(x0, y0, x1, y1, top, top + 0.45, M["roof"], grow=0.25)

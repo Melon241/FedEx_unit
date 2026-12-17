@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { Pt, Site, SiteGuidePlan } from '../utils/siteRoute';
+import { OFF_TRAIL_M, trailStatus, type Pt, type Site, type SiteGuidePlan } from '../utils/siteRoute';
 
 type Props = {
   site: Site;
@@ -11,7 +11,8 @@ type Props = {
   plan: SiteGuidePlan | null;
   /** Step of plan.steps to frame; null shows the whole route */
   stepIndex: number | null;
-  /** The driver's live GPS spot in layout pixels, shown as a blue dot; null hides it */
+  /** The driver's live GPS spot in layout pixels, shown as a blue dot; null hides it. Off the
+   * trail, a red dashed line joins the dot to the nearest point of the trail. */
   you?: Pt | null;
 };
 
@@ -23,6 +24,7 @@ const COLOR_LEG = 0xff7a1a;
 const COLOR_UNIT = 0xff7a1a;
 const COLOR_STACK = 0xffe2a8;
 const COLOR_YOU = 0x0b4ea2;
+const COLOR_OFF = 0xd8232a;
 
 /**
  * Camera spot that keeps every point on screen, looking along `viewDir` (from the camera towards
@@ -101,6 +103,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
   const compassRef = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+  const youRef = useRef<Pt | null>(you);
+  youRef.current = you;
 
   // Everything the effects below share. Lives for the life of the component.
   const world = useRef<{
@@ -114,6 +118,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     marker: THREE.Mesh;
     markerBaseY: number;
     youDot: THREE.Group;
+    offLine: THREE.Group;
     tween: { from: Frame; to: Frame; start: number; ms: number } | null;
     restore: Array<() => void>;
   } | null>(null);
@@ -178,9 +183,25 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.12;
     ring.name = 'you-ring';
-    youDot.add(dot, ring);
+    // GPS can put the driver against a wall or under a roof: the dot draws over buildings anyway,
+    // with a short stem so it reads as standing on the ground
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.12, 4, 8),
+      new THREE.MeshBasicMaterial({ color: COLOR_YOU, depthTest: false, transparent: true, opacity: 0.8 })
+    );
+    stem.position.y = 2;
+    dot.position.y = 4.4;
+    youMat.depthTest = false;
+    youMat.transparent = true;
+    (ring.material as THREE.MeshBasicMaterial).depthTest = false;
+    for (const m of [dot, ring, stem]) m.renderOrder = 10;
+    youDot.add(dot, ring, stem);
     youDot.visible = false;
     scene.add(youDot);
+
+    // Off the trail: a red dashed line from the dot back to the trail, drawn over buildings
+    const offLine = new THREE.Group();
+    scene.add(offLine);
 
     const byName = new Map<string, THREE.Object3D>();
     world.current = {
@@ -194,6 +215,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       marker,
       markerBaseY: 0,
       youDot,
+      offLine,
       tween: null,
       restore: [],
     };
@@ -303,7 +325,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     if (!plan) return;
 
     const all = plan.path.map((p) => toVec(p));
-    w.routeGroup.add(tube(all, 0.28, COLOR_ROUTE, 0.75));
+    // One trail for the whole walk, thick enough to follow from above
+    w.routeGroup.add(tube(all, 0.55, COLOR_ROUTE, 0.9));
 
     const step = stepIndex !== null ? plan.steps[stepIndex] : null;
     let arrowPts = all;
@@ -365,6 +388,20 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
           mesh.material = original;
         });
       });
+      // The stairwell of an upstairs unit glows like the unit, so the way up is easy to spot
+      const stairs = w.byName.get(`stair_${target.id}`);
+      const markerFloorForStairs = plan.unit !== null ? target.units.indexOf(plan.unit) + 1 : 0;
+      if (stairs && markerFloorForStairs > 1) {
+        stairs.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const original = mesh.material;
+          mesh.material = highlight;
+          w.restore.push(() => {
+            mesh.material = original;
+          });
+        });
+      }
       if (cutFloor !== null && cutFloor < target.floors) {
         for (const name of [`roof_${target.id}`, `label_${target.id}`]) {
           const obj = w.byName.get(name);
@@ -389,8 +426,9 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       const [a, b, c, d] = target.rect;
       const centre = toVec([(a + c) / 2, (b + d) / 2], 0);
       if (!step) {
-        // Whole route from the south, so north is up like on the map
-        frame = fitFrame(w.camera, [...pts, centre], new THREE.Vector3(0, -1.1, -0.8), 8);
+        // Whole route from the south, so north is up like on the map; the driver's dot too
+        const extra = youRef.current ? [toVec(youRef.current, 0)] : [];
+        frame = fitFrame(w.camera, [...pts, centre, ...extra], new THREE.Vector3(0, -1.1, -0.8), 8);
       } else if (step.kind === 'walk') {
         // Behind the walker, looking the way they go
         const from = pts[step.from];
@@ -399,7 +437,9 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         frame = fitFrame(w.camera, [from, to], dir.clone().setY(-1.0), 6);
       } else {
         const floor = step.floor ?? 1;
-        const focus = centre.clone().setY((floor - 0.5) * H);
+        // The stairs step looks at the stairwell when the building has one
+        const st = step.kind === 'stairs' ? target.stair : undefined;
+        const focus = (st ? toVec([(st[0] + st[2]) / 2, (st[1] + st[3]) / 2], 0) : centre.clone()).setY((floor - 0.5) * H);
         const end = pts[pts.length - 1];
         const away = end.clone().sub(centre).setY(0);
         if (away.lengthSq() < 0.01) away.set(0, 0, 1);
@@ -422,8 +462,33 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     const w = world.current;
     if (!w || !ready) return;
     w.youDot.visible = you !== null;
-    if (you) w.youDot.position.copy(toVec(you, 0));
-  }, [you?.[0], you?.[1], ready]);
+    w.offLine.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    });
+    w.offLine.clear();
+    if (!you) return;
+    w.youDot.position.copy(toVec(you, 0));
+    if (plan && plan.path.length > 1) {
+      const status = trailStatus(site, plan.path, you);
+      if (status.offMeters > OFF_TRAIL_M) {
+        const a = toVec(you, 0.6);
+        const b = toVec(status.nearest, 0.6);
+        const len = a.distanceTo(b);
+        const dashes = Math.max(2, Math.floor(len / 2));
+        const material = new THREE.MeshBasicMaterial({ color: COLOR_OFF, depthTest: false, transparent: true });
+        for (let i = 0; i < dashes; i++) {
+          const dash = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, (len / dashes) * 0.6), material);
+          dash.position.lerpVectors(a, b, (i + 0.5) / dashes);
+          dash.lookAt(b);
+          dash.renderOrder = 9;
+          w.offLine.add(dash);
+        }
+      }
+    }
+  }, [you?.[0], you?.[1], plan, ready]);
 
   // Dragging the 3D view must not count as a swipe to the next step
   const stop = (e: React.TouchEvent | React.PointerEvent) => e.stopPropagation();

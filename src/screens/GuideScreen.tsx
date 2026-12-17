@@ -14,7 +14,9 @@ import {
   layoutFromCoords,
   matchPinTarget,
   pinInSite,
+  OFF_TRAIL_M,
   planGuide,
+  trailStatus,
   whereAmI,
   type Grid,
   type Pt,
@@ -28,8 +30,11 @@ const Site3DView = lazy(() => import('../components/Site3DView'));
 let burbankGrid: Grid | null = null;
 const siteGrid = () => (burbankGrid ??= buildGrid(BURBANK_SITE));
 
-/** `site` is the index of a 3D route step; those steps show the 3D view instead of a photo. */
-type GuideStep = { key: string; title: string; photoUri: string | null; site?: number };
+/**
+ * `site` is the index of a 3D route step, or 'follow' for the one live trail step that stands for
+ * every walking leg; those steps show the 3D view instead of a photo.
+ */
+type GuideStep = { key: string; title: string; photoUri: string | null; site?: number | 'follow' };
 type Phase = 'loading' | 'ready' | 'consent' | 'guide' | 'failed';
 
 const consentKey = (driverId: string) => `tracking-consent-v1:${driverId}`;
@@ -187,6 +192,43 @@ export function GuideScreen({
     [siteTarget, siteModel, siteUnit, entranceId, herePoint]
   );
 
+  // Live check against the trail: how far off it the driver is and how much is left
+  const trail = useMemo(
+    () => (sitePlan && youPoint ? trailStatus(BURBANK_SITE, sitePlan.path, youPoint) : null),
+    [sitePlan, youPoint]
+  );
+  const offTrail = trail !== null && trail.offMeters > OFF_TRAIL_M;
+  const wasOff = useRef(false);
+  useEffect(() => {
+    // A short buzz when the driver strays off the trail
+    if (offTrail && !wasOff.current) navigator.vibrate?.(200);
+    wasOff.current = offTrail;
+  }, [offTrail]);
+  const trailNote = useMemo(() => {
+    if (!sitePlan) return null;
+    if (!trail) {
+      if (gpsFix) {
+        return {
+          off: false,
+          text: `You are ${formatDistance(distanceMeters(BURBANK_SITE.center, gpsFix))} from the complex. Your blue dot shows up once you are near it.`,
+        };
+      }
+      return { off: false, text: 'No GPS fix on you yet, so there is no blue dot. Follow the blue trail.' };
+    }
+    if (offTrail) {
+      return {
+        off: true,
+        text: `Off the trail: you are ${Math.round(trail.offMeters)} m from the blue line. Follow the red dashed line back to it.`,
+      };
+    }
+    if (trail.toGoMeters < 8) return { off: false, text: 'You are there. Press Next.' };
+    const leg = sitePlan.steps[trail.leg];
+    return {
+      off: false,
+      text: `On the trail · about ${Math.max(5, Math.round(trail.toGoMeters / 5) * 5)} m to go.${leg?.kind === 'walk' ? ` ${leg.title}` : ''}`,
+    };
+  }, [sitePlan, trail, offTrail, gpsFix?.latitude, gpsFix?.longitude]);
+
   useEffect(() => {
     if (!recording || !motionOn) return;
     const timer = setInterval(() => setMotionSamples(runRef.current?.motionSamples() ?? 0), 1000);
@@ -336,14 +378,27 @@ export function GuideScreen({
     };
   }, [pin.id, attempt, siteTarget]);
 
-  /** 3D route steps first (Burbank only), then the admin's photo steps */
-  const guideSteps = useMemo<GuideStep[]>(
-    () => [
-      ...(sitePlan?.steps ?? []).map((st, i) => ({ key: `site-${i}`, title: st.title, photoUri: null, site: i })),
-      ...steps,
-    ],
-    [sitePlan, steps]
-  );
+  /**
+   * 3D route steps first (Burbank only): one live "follow the trail" step for the whole walk, then
+   * arriving, the stairs and the unit. Then the admin's photo steps.
+   */
+  const guideSteps = useMemo<GuideStep[]>(() => {
+    const site: GuideStep[] = [];
+    if (sitePlan) {
+      const start = sitePlan.entrance.id === HERE ? 'where you are' : `the ${sitePlan.entrance.name}`;
+      const name = sitePlan.target.units.length ? `Building ${sitePlan.target.label}` : sitePlan.target.label;
+      site.push({
+        key: 'site-follow',
+        title: `Follow the blue trail from ${start} to ${name}, about ${sitePlan.lengthMeters} m.`,
+        photoUri: null,
+        site: 'follow',
+      });
+      sitePlan.steps.forEach((st, i) => {
+        if (st.kind !== 'walk') site.push({ key: `site-${i}`, title: st.title, photoUri: null, site: i });
+      });
+    }
+    return [...site, ...steps];
+  }, [sitePlan, steps]);
   useEffect(() => {
     stepsRef.current = guideSteps;
   }, [guideSteps]);
@@ -478,6 +533,11 @@ export function GuideScreen({
                 {whereNote}
               </div>
             ) : null}
+            {trailNote && youPoint ? (
+              <div className={`guide-trail-note ${trailNote.off ? 'guide-trail-off' : ''}`} role="status">
+                {trailNote.text}
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -598,7 +658,7 @@ export function GuideScreen({
                     site={BURBANK_SITE}
                     model={siteModel}
                     plan={sitePlan}
-                    stepIndex={current.site}
+                    stepIndex={current.site === 'follow' ? null : current.site}
                     you={youPoint}
                   />
                 </Suspense>
@@ -613,13 +673,20 @@ export function GuideScreen({
               <div className="guide-nophoto">No photo yet</div>
             )}
             <div className="guide-text">{current.title || `Step ${index + 1}`}</div>
+            {current.site === 'follow' && trailNote ? (
+              <div className={`guide-trail-note ${trailNote.off ? 'guide-trail-off' : ''}`} role="status" aria-live="polite">
+                {trailNote.text}
+              </div>
+            ) : null}
             {plan && current.site === undefined ? (
               <button type="button" className="guide-link" onClick={() => setShowPlan((v) => !v)}>
                 {showPlan ? 'Show the step photo' : 'Show floor plan'}
               </button>
             ) : null}
             <div className="guide-hint">
-              {current.site !== undefined
+              {current.site === 'follow'
+                ? 'Your blue dot moves with you. Press Next when you reach the building.'
+                : current.site !== undefined
                 ? 'Drag the 3D view to look around. Swipe the text, or use Next and Back.'
                 : 'Swipe left for the next step, right to go back.'}
             </div>

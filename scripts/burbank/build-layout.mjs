@@ -107,7 +107,16 @@ const two = [
   [[1168, 617, 1252, 664], 83],
   [[1173, 680, 1257, 745], 81],
 ];
-for (const [rect, low] of two) stack(rect, [low, low + 1], 'Building ' + label([low, low + 1]));
+// Each two-storey building has an open stairwell at its east end (the right side on the map, as in
+// the street photos): a strip about 2.8 m wide, cut through both floors, with the stairs climbing
+// north to a floor 2 landing. Routes to a floor 2 unit go to it.
+const SCALE = 0.14;
+for (const [rect, low] of two) {
+  stack(rect, [low, low + 1], 'Building ' + label([low, low + 1]));
+  const [x0, y0, x1, y1] = rect;
+  const width = Math.round(Math.min(2.8 / SCALE, (x1 - x0) * 0.35) * 10) / 10;
+  stacks[stacks.length - 1].stair = [Math.round((x1 - width) * 10) / 10, y0, x1, y1];
+}
 
 solids.push({ id: 'office', label: 'OFFICE', rect: [1045, 535, 1082, 617], floors: 1 });
 // The Rec Room is the way in from the front gate: people walk through it, so it is a roof on posts
@@ -119,7 +128,7 @@ const site = {
   /** Rough centre of the complex, for telling whether a pin belongs to it */
   center: { latitude: 34.1724, longitude: -118.531 },
   source: 'Traced from the 1500x1000 top-down site render',
-  scale: 0.14,
+  scale: SCALE,
   origin: [750, 500],
   floorHeight: 3,
   /** Bounds of the route grid */

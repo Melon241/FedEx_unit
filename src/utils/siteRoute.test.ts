@@ -12,6 +12,7 @@ import {
   layoutFromCoords,
   matchPinTarget,
   planGuide,
+  trailStatus,
   whereAmI,
 } from './siteRoute.ts';
 
@@ -106,6 +107,40 @@ test('guide steps for an upper floor unit end with stairs and the unit', () => {
   assert.match(plan.steps.at(-2)!.title, /floor 2/);
   assert.match(plan.steps.at(-1)!.title, /48/);
   assert.ok(plan.lengthMeters > 20 && plan.lengthMeters < 250, String(plan.lengthMeters));
+});
+
+test('every two-storey building has a stairwell at its east end; floor 2 routes end at it', () => {
+  const twoStorey = site.stacks.filter((s) => s.floors === 2);
+  assert.ok(twoStorey.length > 40);
+  let atStairs = 0;
+  for (const s of twoStorey) {
+    assert.ok(s.stair, `${s.label} has stairs`);
+    assert.equal(s.stair![2], s.rect[2], `${s.label} stairs on the east side`);
+    const plan = planGuide(site, grid, matchPinTarget(site, s.label)!, s.units[1], 'gate');
+    assert.ok(plan, s.label);
+    const end = plan!.path.at(-1)!;
+    const [a, b, c, d] = s.stair!;
+    const dx = Math.max(a - end[0], 0, end[0] - c);
+    const dy = Math.max(b - end[1], 0, end[1] - d);
+    if (Math.hypot(dx, dy) <= 12) atStairs++;
+  }
+  // A few stairwells back onto the road or a neighbour; those routes end at the building instead
+  assert.ok(atStairs >= twoStorey.length * 0.75, `${atStairs} of ${twoStorey.length} end at the stairs`);
+  const s48 = planGuide(site, grid, matchPinTarget(site, '47 · 48')!, 48, 'gate')!;
+  assert.match(s48.steps.find((x) => x.kind === 'stairs')!.title, /landing/);
+});
+
+test('trail status: on the trail, off it, and what is left to walk', () => {
+  const path: Pt[] = [[0, 0], [100, 0], [100, 100]];
+  const on = trailStatus(site, path, [50, 2]);
+  assert.equal(on.leg, 0);
+  assert.ok(on.offMeters < 1);
+  assert.ok(Math.abs(on.toGoMeters - 150 * site.scale) < 0.01);
+  const off = trailStatus(site, path, [160, 50]);
+  assert.equal(off.leg, 1);
+  assert.deepEqual(off.nearest, [100, 50]);
+  assert.ok(Math.abs(off.offMeters - 60 * site.scale) < 0.01);
+  assert.ok(Math.abs(off.toGoMeters - 50 * site.scale) < 0.01);
 });
 
 test('ground floor unit has no stairs step; no unit picked lists every floor', () => {

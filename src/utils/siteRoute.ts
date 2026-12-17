@@ -1,7 +1,8 @@
 /**
  * Walking routes inside a site (the Burbank complex), from the layout in src/data/burbank-site.json.
  * Layout points are pixels on the top-down site render: x to the east, y to the south.
- * The route ends at the edge of the target building; stair and door positions are not known.
+ * The route ends at the edge of the target building. Two-storey buildings have an open stairwell
+ * at their east end (`stair`), so routes to a floor 2 unit end at the stairs; doors are not known.
  * Routes stay in the courtyard inside the outer ring of buildings (`interior`): outside that ring
  * is the road around the complex. The Rec Room is walked through, from the front gate.
  */
@@ -18,6 +19,8 @@ export type SiteStack = {
   floors: number;
   /** units[i] is on floor i + 1 (the lower number is floor 1) */
   units: number[];
+  /** Open stairwell inside the building's east end, where it has one */
+  stair?: Rect;
 };
 export type SiteSolid = {
   id: string;
@@ -56,6 +59,8 @@ export type SiteTarget = {
   units: number[];
   /** Set when the pin names one unit only */
   unit: number | null;
+  /** The building's stairwell, where it has one */
+  stair?: Rect;
 };
 
 const normalise = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
@@ -78,6 +83,7 @@ export const matchPinTarget = (site: Site, name: string): SiteTarget | null => {
     floors: stack.floors,
     units: stack.units,
     unit: numbers.length === 1 ? numbers[0] : null,
+    ...(stack.stair ? { stair: stack.stair } : {}),
   };
 };
 
@@ -386,8 +392,12 @@ export const planGuide = (
       ? (site.entrances.find((e) => e.id === start) ?? site.entrances[0])
       : { id: HERE_ID, name: 'your spot', point: start.here };
   if (!entrance) return null;
+  const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
+  // Upstairs units: walk to the foot of the stairwell when the building has one
+  let path = floor > 1 && target.stair ? findRoute(g, entrance.point, target.stair, 10) : null;
+  const toStairs = path !== null;
   // Buildings on the outer ring may face the road: then go to the nearest courtyard spot
-  let path = findRoute(g, entrance.point, target.rect);
+  path ??= findRoute(g, entrance.point, target.rect);
   let faces: 'courtyard' | 'back-row' | 'road' = 'courtyard';
   if (!path) {
     const column = blockColumn(site, target);
@@ -444,13 +454,17 @@ export const planGuide = (
       ? `${name} is in the back row of this block, ${side}. Its doors face the road outside.`
       : faces === 'road'
         ? `${name} is ${side}, past the courtyard. Its doors face the road outside.`
-        : `${name} is ${side}.`;
+        : toStairs
+          ? `${name} is ${side}. Its stairs are in the open end on the east side.`
+          : `${name} is ${side}.`;
   steps.push({ kind: 'arrive', title: arriveTitle, from: last, to: last, floor: null });
 
-  const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
   if (target.units.length) {
     if (floor > 1) {
-      steps.push({ kind: 'stairs', title: `Take the stairs up to ${floorWord(floor)}.`, from: last, to: last, floor });
+      const title = toStairs
+        ? `Take the stairs up to the ${floorWord(floor)} landing.`
+        : `Take the stairs up to ${floorWord(floor)}.`;
+      steps.push({ kind: 'stairs', title, from: last, to: last, floor });
     }
     steps.push({
       kind: 'unit',
@@ -465,6 +479,40 @@ export const planGuide = (
   }
 
   return { path: pts, steps, lengthMeters: Math.round(total), entrance, target, unit: floor > 0 ? unit : null };
+};
+
+// ------------------------------------------------------------------ following the trail
+
+export type TrailStatus = {
+  /** Metres from the driver to the nearest point of the trail */
+  offMeters: number;
+  /** Metres still to walk along the trail from that nearest point */
+  toGoMeters: number;
+  /** Leg of the trail the nearest point is on (path[leg] to path[leg + 1]) */
+  leg: number;
+  /** The nearest point of the trail, in layout pixels */
+  nearest: Pt;
+};
+
+/** Farther than this from the trail counts as off it. GPS is often 5 to 10 m out. */
+export const OFF_TRAIL_M = 12;
+
+/** Where the driver is against the trail: how far off it, and how much is left to walk. */
+export const trailStatus = (site: Site, path: Pt[], p: Pt): TrailStatus => {
+  const legLen = (i: number) => Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
+  let best = { d: Infinity, leg: 0, t: 0, nearest: path[0] };
+  for (let i = 0; i < path.length - 1; i++) {
+    const [ax, ay] = path[i];
+    const [bx, by] = path[i + 1];
+    const len2 = (bx - ax) ** 2 + (by - ay) ** 2;
+    const t = len2 ? Math.min(1, Math.max(0, ((p[0] - ax) * (bx - ax) + (p[1] - ay) * (by - ay)) / len2)) : 0;
+    const q: Pt = [ax + (bx - ax) * t, ay + (by - ay) * t];
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (d < best.d) best = { d, leg: i, t, nearest: q };
+  }
+  let toGo = path.length > 1 ? legLen(best.leg) * (1 - best.t) : 0;
+  for (let i = best.leg + 1; i < path.length - 1; i++) toGo += legLen(i);
+  return { offMeters: best.d * site.scale, toGoMeters: toGo * site.scale, leg: best.leg, nearest: best.nearest };
 };
 
 // ------------------------------------------------------------------ where am I
