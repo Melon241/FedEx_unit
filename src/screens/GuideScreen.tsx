@@ -10,25 +10,23 @@ import { getPinPlan, type PlanInfo, type PlanMark } from '../api/plans';
 import { PlanView } from '../components/PlanView';
 import { loadGuidePlan, saveGuidePlan, loadGuideState, loadPhoto, saveGuideState, savePhoto } from '../utils/guideCache';
 import {
-  buildGrid,
+  floorAt,
   layoutFromCoords,
-  matchPinTarget,
-  pinInSite,
   OFF_TRAIL_M,
   planGuide,
+  targetName,
   trailStatus,
   whereAmI,
-  type Grid,
   type Pt,
 } from '../utils/siteRoute';
 import { useLocation } from '../hooks/useLocation';
 import { distanceMeters, formatDistance } from '../utils/geo';
-import { BURBANK_MODEL_URL, BURBANK_SITE, loadSiteModel, preloadSite3DView } from '../utils/siteModel';
+import { COMPLEXES, complexOfPin, gridOf, loadSiteModel, preloadSite3DView } from '../utils/siteModel';
+import { isPlanPin } from '../utils/complexes';
 
 const Site3DView = lazy(() => import('../components/Site3DView'));
 
-let burbankGrid: Grid | null = null;
-const siteGrid = () => (burbankGrid ??= buildGrid(BURBANK_SITE));
+const NO_STEPS: StepState = { details: {}, customSteps: [], stepOrder: [] };
 
 /**
  * `site` is the index of a 3D route step, or 'follow' for the one live trail step that stands for
@@ -112,11 +110,18 @@ export function GuideScreen({
   const [motionOn, setMotionOn] = useState(false);
   const [motionSamples, setMotionSamples] = useState(0);
 
-  // Burbank complex: a 3D model with the walking route, before any photo steps
-  const siteTarget = useMemo(
-    () => (pinInSite(BURBANK_SITE, pin) ? matchPinTarget(BURBANK_SITE, pin.name) : null),
-    [pin]
+  // Mapped complex (Burbank, Avalon): a 3D model with the walking route, before any photo steps
+  const mapped = useMemo(() => complexOfPin(pin), [pin]);
+  const siteTarget = mapped?.target ?? null;
+  const complex = mapped?.complex ?? COMPLEXES[0];
+  const site = complex.site;
+  // Starts worth offering: the main entrance, and driveways next to this building
+  const starts = useMemo(
+    () => site.entrances.filter((e) => !e.buildings || e.buildings.includes(siteTarget?.building?.id ?? '')),
+    [site, siteTarget]
   );
+  // A place from the community plan is not on the server, so it has no photo steps or recording
+  const fromPlan = isPlanPin(pin.id);
   const [siteModel, setSiteModel] = useState<ArrayBuffer | null>(null);
   const [siteError, setSiteError] = useState<string | null>(null);
   const [siteUnit, setSiteUnit] = useState<number | null>(() => {
@@ -124,9 +129,11 @@ export function GuideScreen({
     if (initialUnit !== null && siteTarget.units.includes(initialUnit)) return initialUnit;
     if (siteTarget.unit !== null) return siteTarget.unit;
     const floor = Number(pin.floor);
-    return Number.isInteger(floor) && floor >= 1 ? (siteTarget.units[floor - 1] ?? null) : null;
+    return Number.isInteger(floor) && floor >= 1
+      ? (siteTarget.units.find((_, i) => floorAt(siteTarget, i) === floor) ?? null)
+      : null;
   });
-  const [entranceId, setEntranceId] = useState(BURBANK_SITE.entrances[0]?.id ?? '');
+  const [entranceId, setEntranceId] = useState(site.entrances[0]?.id ?? '');
   // "Where am I?": the driver's spot in the courtyard, fixed when asked so the route does not jump with GPS
   const [herePoint, setHerePoint] = useState<Pt | null>(null);
   const [whereNote, setWhereNote] = useState<string | null>(null);
@@ -136,8 +143,8 @@ export function GuideScreen({
   // Live dot in the 3D view while near the complex
   const youPoint = useMemo<Pt | null>(
     () =>
-      siteTarget && gpsFix && distanceMeters(BURBANK_SITE.center, gpsFix) <= 400
-        ? layoutFromCoords(BURBANK_SITE, gpsFix)
+      siteTarget && gpsFix && distanceMeters(site.center, gpsFix) <= 400
+        ? layoutFromCoords(site, gpsFix)
         : null,
     [siteTarget, gpsFix?.latitude, gpsFix?.longitude]
   );
@@ -151,24 +158,26 @@ export function GuideScreen({
         }
         return;
       }
-      const where = whereAmI(BURBANK_SITE, siteGrid(), gpsFix);
+      const where = whereAmI(site, gridOf(complex), gpsFix);
       if (where.status === 'inside') {
         setHerePoint(where.point);
         setEntranceId(HERE);
         setWhereNote(
-          `You are in the courtyard${where.near ? `, by ${where.near}` : ''}. The route starts where you are.`
+          `You are ${site.buildings ? 'in the complex' : 'in the courtyard'}${where.near ? `, by ${where.near}` : ''}. The route starts where you are.`
         );
       } else if (where.status === 'outside') {
         setHerePoint(null);
         setEntranceId('gate');
         setWhereNote(
-          'You are outside the buildings, on the road. Go in through the front gate and the Rec Room; the route starts there.'
+          site.buildings
+            ? 'You are outside the complex. Go to the Community Entrance on Ventura Blvd; the route starts there.'
+            : 'You are outside the buildings, on the road. Go in through the front gate and the Rec Room; the route starts there.'
         );
       } else if (asked) {
         setWhereNote(`You are ${formatDistance(where.meters)} from the complex. Pick where you will start.`);
       }
     },
-    [gpsFix, retryLocation]
+    [complex, gpsFix, retryLocation, site]
   );
 
   // Once, on the first GPS fix: start where the driver is, unless they already picked a start
@@ -182,20 +191,20 @@ export function GuideScreen({
     () =>
       siteTarget && siteModel
         ? planGuide(
-            BURBANK_SITE,
-            siteGrid(),
+            site,
+            gridOf(complex),
             siteTarget,
             siteUnit,
             entranceId === HERE && herePoint ? { here: herePoint } : entranceId
           )
         : null,
-    [siteTarget, siteModel, siteUnit, entranceId, herePoint]
+    [complex, site, siteTarget, siteModel, siteUnit, entranceId, herePoint]
   );
 
   // Live check against the trail: how far off it the driver is and how much is left
   const trail = useMemo(
-    () => (sitePlan && youPoint ? trailStatus(BURBANK_SITE, sitePlan.path, youPoint) : null),
-    [sitePlan, youPoint]
+    () => (sitePlan && youPoint ? trailStatus(site, sitePlan.path, youPoint) : null),
+    [site, sitePlan, youPoint]
   );
   const offTrail = trail !== null && trail.offMeters > OFF_TRAIL_M;
   const wasOff = useRef(false);
@@ -210,7 +219,7 @@ export function GuideScreen({
       if (gpsFix) {
         return {
           off: false,
-          text: `You are ${formatDistance(distanceMeters(BURBANK_SITE.center, gpsFix))} from the complex. Your blue dot shows up once you are near it.`,
+          text: `You are ${formatDistance(distanceMeters(site.center, gpsFix))} from the complex. Your blue dot shows up once you are near it.`,
         };
       }
       return { off: false, text: 'No GPS fix on you yet, so there is no blue dot. Follow the blue trail.' };
@@ -227,7 +236,7 @@ export function GuideScreen({
       off: false,
       text: `On the trail · about ${Math.max(5, Math.round(trail.toGoMeters / 5) * 5)} m to go.${leg?.kind === 'walk' ? ` ${leg.title}` : ''}`,
     };
-  }, [sitePlan, trail, offTrail, gpsFix?.latitude, gpsFix?.longitude]);
+  }, [site, sitePlan, trail, offTrail, gpsFix?.latitude, gpsFix?.longitude]);
 
   useEffect(() => {
     if (!recording || !motionOn) return;
@@ -235,7 +244,7 @@ export function GuideScreen({
     return () => clearInterval(timer);
   }, [recording, motionOn]);
   const [trackNote, setTrackNote] = useState<string | null>(null);
-  const trackingOffered = !!driverId && !!config?.active;
+  const trackingOffered = !!driverId && !!config?.active && !fromPlan;
 
   useEffect(() => {
     if (!driverId) return;
@@ -307,17 +316,21 @@ export function GuideScreen({
     const run = async () => {
       let state: StepState | null = null;
       let fromPhone = false;
-      try {
-        state = (await getStepState(pin.id)).state;
-        await saveGuideState(pin.id, state);
-      } catch {
-        state = await loadGuideState(pin.id);
-        fromPhone = state !== null;
+      if (fromPlan) {
+        state = NO_STEPS;
+      } else {
+        try {
+          state = (await getStepState(pin.id)).state;
+          await saveGuideState(pin.id, state);
+        } catch {
+          state = await loadGuideState(pin.id);
+          fromPhone = state !== null;
+        }
       }
       if (!state) throw new Error('Could not load this room. Check your signal and try again.');
 
       // The floor plan is optional: a missing or failed plan never blocks the steps. A mapped
-      // complex (Burbank) has one uploaded plan for every building, which names the wrong one,
+      // complex has one uploaded plan for every building, which names the wrong one,
       // so its 3D view is the reference instead.
       let planInfo: { plan: PlanInfo | null; mark: PlanMark | null } | null = null;
       if (!siteTarget) {
@@ -336,7 +349,7 @@ export function GuideScreen({
       // The 3D view is optional too: without it the photo steps still work
       if (siteTarget) {
         try {
-          const [buffer] = await Promise.all([loadSiteModel(BURBANK_MODEL_URL), preloadSite3DView()]);
+          const [buffer] = await Promise.all([loadSiteModel(complex.modelUrl), preloadSite3DView()]);
           if (!cancelled) {
             setSiteModel(buffer);
             setSiteError(null);
@@ -380,28 +393,28 @@ export function GuideScreen({
     return () => {
       cancelled = true;
     };
-  }, [pin.id, attempt, siteTarget]);
+  }, [pin.id, attempt, siteTarget, complex, fromPlan]);
 
   /**
-   * 3D route steps first (Burbank only): one live "follow the trail" step for the whole walk, then
+   * 3D route steps first (mapped complexes only): one live "follow the trail" step for the whole walk, then
    * arriving, the stairs and the unit. Then the admin's photo steps.
    */
   const guideSteps = useMemo<GuideStep[]>(() => {
-    const site: GuideStep[] = [];
+    const route: GuideStep[] = [];
     if (sitePlan) {
       const start = sitePlan.entrance.id === HERE ? 'where you are' : `the ${sitePlan.entrance.name}`;
-      const name = sitePlan.target.units.length ? `Building ${sitePlan.target.label}` : sitePlan.target.label;
-      site.push({
+      const name = targetName(sitePlan.target);
+      route.push({
         key: 'site-follow',
         title: `Follow the blue trail from ${start} to ${name}, about ${sitePlan.lengthMeters} m.`,
         photoUri: null,
         site: 'follow',
       });
       sitePlan.steps.forEach((st, i) => {
-        if (st.kind !== 'walk') site.push({ key: `site-${i}`, title: st.title, photoUri: null, site: i });
+        if (st.kind !== 'walk') route.push({ key: `site-${i}`, title: st.title, photoUri: null, site: i });
       });
     }
-    return [...site, ...steps];
+    return [...route, ...steps];
   }, [sitePlan, steps]);
   useEffect(() => {
     stepsRef.current = guideSteps;
@@ -484,7 +497,7 @@ export function GuideScreen({
         <div className="guide-site-ready">
           <div className="guide-site-view">
             <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
-              <Site3DView site={BURBANK_SITE} model={siteModel} plan={sitePlan} stepIndex={null} you={youPoint} />
+              <Site3DView site={site} model={siteModel} plan={sitePlan} stepIndex={null} you={youPoint} />
             </Suspense>
           </div>
           {siteTarget.units.length > 1 ? (
@@ -497,7 +510,7 @@ export function GuideScreen({
                   aria-pressed={siteUnit === u}
                   onClick={() => setSiteUnit(siteUnit === u ? null : u)}
                 >
-                  {u} <span className="guide-chip-floor">floor {i + 1}</span>
+                  {u} <span className="guide-chip-floor">floor {floorAt(siteTarget, i)}</span>
                 </button>
               ))}
             </div>
@@ -514,7 +527,7 @@ export function GuideScreen({
                 }}
               >
                 {herePoint ? <option value={HERE}>Where I am now</option> : null}
-                {BURBANK_SITE.entrances.map((e) => (
+                {starts.map((e) => (
                   <option key={e.id} value={e.id}>
                     {e.name}
                   </option>
@@ -659,7 +672,7 @@ export function GuideScreen({
               <div className="guide-site-card">
                 <Suspense fallback={<div className="site3d-note">Loading the 3D view…</div>}>
                   <Site3DView
-                    site={BURBANK_SITE}
+                    site={site}
                     model={siteModel}
                     plan={sitePlan}
                     stepIndex={current.site === 'follow' ? null : current.site}

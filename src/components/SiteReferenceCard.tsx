@@ -1,7 +1,7 @@
-import type { Site, SiteTarget } from '../utils/siteRoute';
+import { floorAt, floorOfUnit, targetName, type Site, type SiteTarget } from '../utils/siteRoute';
 
 /**
- * Top-down map of a mapped complex (Burbank) with the pin's building filled in, so the reference
+ * Top-down map of a mapped complex (Burbank, Avalon) with the pin's building filled in, so the reference
  * always names the right building. Used instead of an uploaded floor plan, which is one picture
  * for the whole complex and so cannot show which building a unit is in.
  */
@@ -17,10 +17,13 @@ export function SiteReferenceCard({
   unit: number | null;
   onUnit: (unit: number | null) => void;
 }) {
-  const [x0, y0, x1, y1] = [230, 0, 1262, 990];
+  const [x0, y0, x1, y1] = site.mapBox ?? [230, 0, 1262, 990];
+  // Text and line sizes are set for the Burbank map; other maps scale them
+  const k = (x1 - x0) / 1032;
   const [a, b, c, d] = target.rect;
-  const name = target.units.length ? `Building ${target.label}` : target.label;
-  const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
+  const name = targetName(target);
+  const floor = floorOfUnit(target, unit);
+  const up = site.upBearing ?? 0;
   const gate = site.entrances.find((e) => e.id === 'gate');
 
   return (
@@ -29,10 +32,12 @@ export function SiteReferenceCard({
       <div className="site-ref-name">{name}</div>
       <div className="detail-label">
         {floor > 0
-          ? `Unit ${unit} is on floor ${floor}.`
+          ? `Unit ${unit} is on floor ${floor}${target.where ? `, ${target.where}` : ''}.`
           : target.units.length
-            ? target.units.map((u, i) => `${u} on floor ${i + 1}`).join(', ')
-            : `The ${target.label.toLowerCase()} of the ${site.name}.`}
+            ? target.units.map((u, i) => `${u} on floor ${floorAt(target, i)}`).join(', ')
+            : target.building
+              ? `${site.name}. Type the unit number in search to see which end it is at.`
+              : `The ${target.label.toLowerCase()} of the ${site.name}.`}
       </div>
       {target.units.length > 1 ? (
         <div className="guide-chips" role="group" aria-label="Which unit">
@@ -44,7 +49,7 @@ export function SiteReferenceCard({
               aria-pressed={unit === u}
               onClick={() => onUnit(unit === u ? null : u)}
             >
-              {u} <span className="guide-chip-floor">floor {i + 1}</span>
+              {u} <span className="guide-chip-floor">floor {floorAt(target, i)}</span>
             </button>
           ))}
         </div>
@@ -71,6 +76,11 @@ export function SiteReferenceCard({
           if (s.id === target.id) return null;
           return <rect key={s.id} x={p} y={q} width={r - p} height={t - q} className="site-ref-bldg" />;
         })}
+        {site.buildings?.map((bd) => (
+          <text key={bd.id} x={bd.label[0]} y={bd.label[1] + 5} className="site-ref-small" style={{ fontSize: 17, strokeWidth: 4 }}>
+            {bd.id}
+          </text>
+        ))}
         {site.solids
           .filter((s) => s.label)
           .map((s) => (
@@ -79,19 +89,40 @@ export function SiteReferenceCard({
             </text>
           ))}
         {gate ? (
-          <text x={gate.point[0] - 4} y={gate.point[1] + 50} className="site-ref-small site-ref-end">
-            GATE
+          site.buildings ? (
+            <text x={gate.point[0]} y={gate.point[1] + 14} className="site-ref-small" style={{ fontSize: 13, strokeWidth: 3 }}>
+              ENTRANCE
+            </text>
+          ) : (
+            <text x={gate.point[0] - 4} y={gate.point[1] + 50} className="site-ref-small site-ref-end">
+              GATE
+            </text>
+          )
+        ) : null}
+        <rect x={a} y={b} width={c - a} height={d - b} className="site-ref-target" style={{ strokeWidth: 6 * k }} />
+        <text
+          x={(a + c) / 2}
+          y={b > y0 + 70 * k ? b - 16 * k : d + 44 * k}
+          className="site-ref-label"
+          style={{ fontSize: 46 * k, strokeWidth: 10 * k }}
+        >
+          {floor > 0 && target.building ? unit : target.label}
+        </text>
+        <g transform={`translate(${x1 - (up ? 45 : 50) * k} ${(up ? y1 - 60 * k : y0 + 50 * k)}) rotate(${-up}) scale(${k})`}>
+          <text y={12} className="site-ref-north">
+            {up ? '↑' : 'N ↑'}
+          </text>
+        </g>
+        {up ? (
+          <text x={x1 - 85 * k} y={y1 - 48 * k} className="site-ref-north" style={{ fontSize: 34 * k, strokeWidth: 6 * k }}>
+            N
           </text>
         ) : null}
-        <rect x={a} y={b} width={c - a} height={d - b} className="site-ref-target" />
-        <text x={(a + c) / 2} y={b > 70 ? b - 16 : d + 44} className="site-ref-label">
-          {target.label}
-        </text>
-        <text x={x1 - 30} y={50} className="site-ref-north">
-          N ↑
-        </text>
       </svg>
-      <div className="detail-label">The map is north up. The marked building is {name}.</div>
+      <div className="detail-label">
+        {up ? 'Ventura Blvd is at the bottom of the map, the hill at the top.' : 'The map is north up.'} The marked{' '}
+        {target.building && target.units.length ? `spot is in ${name}` : `building is ${name}`}.
+      </div>
     </div>
   );
 }

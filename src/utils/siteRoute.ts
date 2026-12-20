@@ -1,10 +1,16 @@
 /**
- * Walking routes inside a site (the Burbank complex), from the layout in src/data/burbank-site.json.
+ * Walking routes inside a mapped complex, from its layout in src/data (burbank-site.json,
+ * avalon-site.json).
  * Layout points are pixels on the top-down site render: x to the east, y to the south.
  * The route ends at the edge of the target building. Two-storey buildings have an open stairwell
  * at their east end (`stair`), so routes to a floor 2 unit end at the stairs; doors are not known.
  * Routes stay in the courtyard inside the outer ring of buildings (`interior`): outside that ring
  * is the road around the complex. The Rec Room is walked through, from the front gate.
+ *
+ * Avalon Woodland Hills differs in three ways. Its unit numbers repeat in all 12 buildings, so a
+ * unit is found by street number and unit. Its walkable ground comes cell by cell from the
+ * community plan (`walkMap`), with the real stairs and heights. And the plan is not north up
+ * (`upBearing`).
  */
 import { distanceMeters, type Coords } from './geo.ts';
 
@@ -21,6 +27,26 @@ export type SiteStack = {
   units: number[];
   /** Open stairwell inside the building's east end, where it has one */
   stair?: Rect;
+  /** Floor of each unit, where that is not simply 1, 2, 3 */
+  unitFloors?: number[];
+  /** False where the plan leaves a gap below a unit, so its elevator button is not certain */
+  sure?: boolean[];
+  /** Courtyard spot nearest the units; routes end there */
+  at?: Pt;
+  /** Where in the courtyard, in words */
+  where?: string;
+};
+/** A building with its own street number, in a complex where unit numbers repeat per building. */
+export type SiteBuilding = {
+  id: string;
+  address: string;
+  rect: Rect;
+  label: Pt;
+  /** Elevator and stair tower, and the courtyard spot in front of it */
+  stair: Rect;
+  stairAt: Pt;
+  /** Height of its courtyard in metres */
+  base: number;
 };
 export type SiteSolid = {
   id: string;
@@ -30,7 +56,15 @@ export type SiteSolid = {
   /** A roof on posts that people walk through, like the Rec Room at the front gate */
   passThrough?: boolean;
 };
-export type SiteEntrance = { id: string; name: string; point: Pt };
+export type SiteEntrance = {
+  id: string;
+  name: string;
+  point: Pt;
+  /** Offered only for these buildings, e.g. the garage driveway next to them */
+  buildings?: string[];
+};
+/** Run lengths over a row-major grid, starting with a run of closed cells. */
+type Runs = number[];
 
 export type Site = {
   name: string;
@@ -47,6 +81,16 @@ export type Site = {
   solids: SiteSolid[];
   pool: { fence: Rect; water: Rect; spa: [number, number, number] };
   entrances: SiteEntrance[];
+  address?: string;
+  buildings?: SiteBuilding[];
+  /** Compass bearing of "up" on the layout; 0 (north) when left out */
+  upBearing?: number;
+  /** Words for the four layout directions, where they say more than a compass point */
+  directions?: { up: string; down: string; left: string; right: string };
+  walkMap?: { cell: number; cols: number; rows: number; open: Runs; stairs: Runs };
+  heights?: { cell: number; cols: number; rows: number; step: number; base: number; data: string };
+  /** Part of the layout to show on the site map */
+  mapBox?: Rect;
 };
 
 /** What a pin points at in the site: a stack of units, or another building such as the rec room. */
@@ -61,11 +105,96 @@ export type SiteTarget = {
   unit: number | null;
   /** The building's stairwell, where it has one */
   stair?: Rect;
+  unitFloors?: number[];
+  sure?: boolean[];
+  at?: Pt;
+  where?: string;
+  building?: SiteBuilding;
+};
+
+/** Floor of the target's i-th unit. */
+export const floorAt = (target: SiteTarget, i: number) => target.unitFloors?.[i] ?? i + 1;
+/** Floor of a unit, or 0 when it is not in the target. */
+export const floorOfUnit = (target: SiteTarget, unit: number | null) => {
+  const i = unit === null ? -1 : target.units.indexOf(unit);
+  return i < 0 ? 0 : floorAt(target, i);
+};
+export const targetName = (target: SiteTarget) =>
+  target.building
+    ? `Building ${target.building.id} (${target.building.address})`
+    : target.units.length
+      ? `Building ${target.label}`
+      : target.label;
+/** Name of a unit's mesh in the 3D model. */
+export const unitMeshName = (target: { building?: { id: string } | string }, unit: number) => {
+  const id = typeof target.building === 'object' ? target.building.id : target.building;
+  return id ? `unit_${id}_${unit}` : `unit_${unit}`;
 };
 
 const normalise = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '');
 
-export const matchPinTarget = (site: Site, name: string): SiteTarget | null => {
+/** The parts of a pin that can say which building it is. */
+export type PinText = { name: string; address?: string | null; building?: string | null };
+
+/** Street number or "Building 5" in a text, for complexes whose buildings have their own. */
+export const buildingIn = (site: Site, text: string): SiteBuilding | null => {
+  const numbers: string[] = text.match(/\d+/g) ?? [];
+  const byAddress = site.buildings?.find((b) => numbers.includes(b.address));
+  if (byAddress) return byAddress;
+  const id = text.match(/\b(?:b|bldg|building)\.?\s*#?\s*(\d{1,2})\b/i)?.[1];
+  return site.buildings?.find((b) => b.id === id) ?? null;
+};
+
+/** A text without its building, street and complex name: what is left names the unit. */
+const withoutBuilding = (site: Site, text: string) =>
+  text
+    .replace(/\b(?:b|bldg|building)\.?\s*#?\s*\d{1,2}\b/gi, ' ')
+    .replace(/\d+/g, (n) => (site.buildings?.some((b) => b.address === n) ? ' ' : n))
+    .replace(/\b\d{5}\b/g, ' ')
+    .replace(/\b(ventura|blvd|boulevard|avalon|woodland|hills|los angeles|ca|units?|apt|apartment|ste)\b/gi, ' ');
+
+export const unitNumbersIn = (site: Site, text: string) =>
+  (withoutBuilding(site, text).match(/\d+/g) ?? []).filter((n) => n.length === 3).map(Number);
+
+const matchInBuildings = (site: Site, pin: PinText): SiteTarget | null => {
+  const building =
+    buildingIn(site, pin.name) ?? buildingIn(site, pin.building ?? '') ?? buildingIn(site, pin.address ?? '');
+  if (!building || /[a-z]/i.test(withoutBuilding(site, pin.name))) return null;
+  const numbers = unitNumbersIn(site, pin.name);
+  if (numbers.length === 0) {
+    if (/\d/.test(withoutBuilding(site, pin.name))) return null;
+    return {
+      id: `b${building.id}`,
+      label: `${building.id} (${building.address})`,
+      rect: building.rect,
+      floors: 1,
+      units: [],
+      unit: null,
+      at: building.stairAt,
+      building,
+    };
+  }
+  const stack = site.stacks.find((s) => s.building === building.id && numbers.every((n) => s.units.includes(n)));
+  if (!stack) return null;
+  return {
+    id: stack.id,
+    label: stack.label,
+    rect: stack.rect,
+    floors: stack.floors,
+    units: stack.units,
+    unit: numbers.length === 1 ? numbers[0] : null,
+    stair: building.stair,
+    unitFloors: stack.unitFloors,
+    sure: stack.sure,
+    at: stack.at,
+    where: stack.where,
+    building,
+  };
+};
+
+export const matchPinTarget = (site: Site, pin: string | PinText): SiteTarget | null => {
+  if (site.buildings) return matchInBuildings(site, typeof pin === 'string' ? { name: pin } : pin);
+  const name = typeof pin === 'string' ? pin : pin.name;
   const numbers = (name.match(/\d+/g) ?? []).map(Number);
   if (numbers.length === 0) {
     const key = normalise(name);
@@ -88,12 +217,83 @@ export const matchPinTarget = (site: Site, name: string): SiteTarget | null => {
 };
 
 /** True when the pin is a unit or building of this site and lies within 1 km of it. */
-export const pinInSite = (site: Site, pin: { name: string; latitude: number; longitude: number }) =>
-  matchPinTarget(site, pin.name) !== null && distanceMeters(site.center, pin) <= 1000;
+export const pinInSite = (site: Site, pin: PinText & Coords) =>
+  matchPinTarget(site, pin) !== null && distanceMeters(site.center, pin) <= 1000;
 
 // ------------------------------------------------------------------ grid
 
-export type Grid = { cell: number; cols: number; rows: number; x0: number; y0: number; blocked: Uint8Array };
+export type Grid = {
+  cell: number;
+  cols: number;
+  rows: number;
+  x0: number;
+  y0: number;
+  blocked: Uint8Array;
+  /** Open cells next to a wall: allowed, but routes prefer to keep off them */
+  tight?: Uint8Array;
+};
+
+type SiteMaps = { open: Uint8Array; stairs: Uint8Array; heights: Uint8Array | null };
+const siteMaps = new WeakMap<Site, SiteMaps>();
+
+const fromRuns = (runs: Runs, size: number) => {
+  const out = new Uint8Array(size);
+  let i = 0;
+  runs.forEach((len, k) => {
+    if (k % 2) out.fill(1, i, i + len);
+    i += len;
+  });
+  return out;
+};
+
+const mapsOf = (site: Site): SiteMaps | null => {
+  const wm = site.walkMap;
+  if (!wm) return null;
+  let maps = siteMaps.get(site);
+  if (!maps) {
+    const size = wm.cols * wm.rows;
+    maps = {
+      open: fromRuns(wm.open, size),
+      stairs: fromRuns(wm.stairs, size),
+      heights: site.heights ? Uint8Array.from(atob(site.heights.data), (ch) => ch.charCodeAt(0)) : null,
+    };
+    siteMaps.set(site, maps);
+  }
+  return maps;
+};
+
+const mapCell = (site: Site, [x, y]: Pt) => {
+  const wm = site.walkMap!;
+  const c = Math.floor((x - site.walkArea[0]) / wm.cell);
+  const r = Math.floor((y - site.walkArea[1]) / wm.cell);
+  return c >= 0 && r >= 0 && c < wm.cols && r < wm.rows ? r * wm.cols + c : -1;
+};
+
+/** Ground height in metres at a layout point; 0 where the complex is mapped as flat. */
+export const groundHeight = (site: Site, [x, y]: Pt): number => {
+  const h = site.heights;
+  const data = mapsOf(site)?.heights;
+  if (!h || !data) return 0;
+  const fx = (x - site.walkArea[0]) / h.cell - 0.5;
+  const fy = (y - site.walkArea[1]) / h.cell - 0.5;
+  // Blend the cells around the point, leaving out those without a height (walls, planting)
+  for (let reach = 1; reach <= 24; reach++) {
+    let sum = 0;
+    let weight = 0;
+    for (let r = Math.floor(fy) - reach + 1; r <= Math.floor(fy) + reach; r++) {
+      for (let c = Math.floor(fx) - reach + 1; c <= Math.floor(fx) + reach; c++) {
+        if (r < 0 || c < 0 || r >= h.rows || c >= h.cols) continue;
+        const v = data[r * h.cols + c];
+        if (!v) continue;
+        const w = 1 / (0.05 + Math.hypot(r - fy, c - fx) ** 2);
+        sum += w * (v * h.step + h.base);
+        weight += w;
+      }
+    }
+    if (weight > 0) return sum / weight;
+  }
+  return 0;
+};
 
 const inRect = ([x, y]: Pt, [a, b, c, d]: Rect) => x >= a && x <= c && y >= b && y <= d;
 
@@ -111,6 +311,8 @@ const inPolygon = ([x, y]: Pt, poly: Pt[]) => {
 /** Ground a route may use, before buildings: the courtyard, the ways in, and walk-through roofs. */
 export const isWalkableGround = (site: Site, p: Pt) => {
   if (!inRect(p, site.walkArea)) return false;
+  const maps = mapsOf(site);
+  if (maps) return maps.open[mapCell(site, p)] === 1;
   if (!site.interior) return true;
   return (
     inPolygon(p, site.interior) ||
@@ -125,6 +327,26 @@ export const isWalkableGround = (site: Site, p: Pt) => {
  */
 export const buildGrid = (site: Site, cell = 4, padPx = 3): Grid => {
   const [x0, y0, x1, y1] = site.walkArea;
+  const maps = mapsOf(site);
+  if (maps) {
+    const { cols, rows, cell: size } = site.walkMap!;
+    const blocked = maps.open.map((v) => 1 - v);
+    const tight = new Uint8Array(blocked.length);
+    for (let r = 1; r < rows - 1; r++) {
+      for (let c = 1; c < cols - 1; c++) {
+        const i = r * cols + c;
+        if (blocked[i]) continue;
+        // About half a metre off the walls
+        if (
+          blocked[i - 1] || blocked[i + 1] || blocked[i - cols] || blocked[i + cols] ||
+          blocked[i - 2] || blocked[i + 2] || blocked[i - 2 * cols] || blocked[i + 2 * cols]
+        ) {
+          tight[i] = 1;
+        }
+      }
+    }
+    return { cell: size, cols, rows, x0, y0, blocked, tight };
+  }
   const cols = Math.ceil((x1 - x0) / cell);
   const rows = Math.ceil((y1 - y0) / cell);
   const blocked = new Uint8Array(cols * rows);
@@ -225,13 +447,16 @@ class Heap {
   }
 }
 
-/** Straight line between two points stays on open cells. */
-const clearLine = (g: Grid, a: Pt, b: Pt) => {
+/** Straight line between two points stays on open cells, and off the walls when `roomy`. */
+const clearLine = (g: Grid, a: Pt, b: Pt, roomy = false) => {
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const steps = Math.max(1, Math.ceil(len / (g.cell / 2)));
+  const steps = Math.max(1, Math.ceil(len / (g.cell / (g.tight ? 8 : 2))));
   for (let k = 0; k <= steps; k++) {
     const t = k / steps;
-    if (isBlocked(g, cellOf(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]))) return false;
+    const i = cellOf(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    if (isBlocked(g, i)) return false;
+    // The first and last steps may be at a wall: routes start and end at doors
+    if (roomy && g.tight?.[i] && Math.min(t, 1 - t) * len > 2.5) return false;
   }
   return true;
 };
@@ -274,7 +499,7 @@ export const findRoute = (g: Grid, from: Pt, target: Rect, reachPx = 16): Pt[] |
         if (closed[j] || g.blocked[j]) continue;
         // No cutting corners past a wall
         if (dr && dc && (g.blocked[r * g.cols + nc] || g.blocked[nr * g.cols + c])) continue;
-        const tentative = gScore[i] + (dr && dc ? diag : g.cell);
+        const tentative = gScore[i] + (dr && dc ? diag : g.cell) * (g.tight?.[j] ? 1.6 : 1);
         if (tentative < gScore[j]) {
           gScore[j] = tentative;
           fScore[j] = tentative + rectDistance(centreOf(g, j), target);
@@ -296,11 +521,14 @@ export const findRoute = (g: Grid, from: Pt, target: Rect, reachPx = 16): Pt[] |
   let k = 0;
   while (k < cells.length - 1) {
     let far = k + 1;
-    for (let j = cells.length - 1; j > k + 1; j--) {
-      if (clearLine(g, cells[k], cells[j])) {
-        far = j;
-        break;
+    for (const roomy of g.tight ? [true, false] : [false]) {
+      for (let j = cells.length - 1; j > k + 1; j--) {
+        if (clearLine(g, cells[k], cells[j], roomy)) {
+          far = j;
+          break;
+        }
       }
+      if (far > k + 1) break;
     }
     legs.push(cells[far]);
     k = far;
@@ -347,7 +575,28 @@ const turnWords = (diff: number) => {
 };
 
 const floorWord = (floor: number) => `floor ${floor}`;
-const unitList = (units: number[]) => units.map((u, i) => `${u} on ${floorWord(i + 1)}`).join(', ');
+const unitList = (target: SiteTarget) =>
+  target.units.map((u, i) => `${u} on ${floorWord(floorAt(target, i))}`).join(', ');
+
+/** Which way a leg goes: a compass point, or the site's own words ("uphill"). */
+const wayWord = (site: Site, layoutDeg: number) => {
+  const d = site.directions;
+  if (!d) return compass(layoutDeg + (site.upBearing ?? 0));
+  return [d.up, d.right, d.down, d.left][Math.round(layoutDeg / 90) % 4];
+};
+
+/** "up the stairs" when a leg uses them. */
+const stairsWord = (site: Site, a: Pt, b: Pt) => {
+  const maps = mapsOf(site);
+  if (!maps) return '';
+  const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])));
+  let on = 0;
+  for (let k = 0; k <= n; k++) {
+    if (maps.stairs[mapCell(site, [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n])]) on++;
+  }
+  const rise = groundHeight(site, b) - groundHeight(site, a);
+  return on >= 3 && Math.abs(rise) > 0.8 ? `, ${rise > 0 ? 'up' : 'down'} the stairs` : '';
+};
 
 /** Start a route at an entrance (by id), or at a point in the courtyard: the driver's own spot. */
 export type RouteStart = string | { here: Pt };
@@ -392,10 +641,17 @@ export const planGuide = (
       ? (site.entrances.find((e) => e.id === start) ?? site.entrances[0])
       : { id: HERE_ID, name: 'your spot', point: start.here };
   if (!entrance) return null;
-  const floor = unit !== null ? target.units.indexOf(unit) + 1 : 0;
+  const floor = floorOfUnit(target, unit);
+  const b0 = target.building;
   // Upstairs units: walk to the foot of the stairwell when the building has one
-  let path = floor > 1 && target.stair ? findRoute(g, entrance.point, target.stair, 10) : null;
-  const toStairs = path !== null;
+  const spot = (p: Pt) => findRoute(g, entrance.point, [p[0], p[1], p[0], p[1]], g.cell);
+  let path = b0
+    ? spot(floor > 1 ? b0.stairAt : (target.at ?? b0.stairAt))
+    : floor > 1 && target.stair
+      ? findRoute(g, entrance.point, target.stair, 10)
+      : null;
+  if (b0 && !path) return null;
+  const toStairs = path !== null && (!b0 || floor > 1);
   // Buildings on the outer ring may face the road: then go to the nearest courtyard spot
   path ??= findRoute(g, entrance.point, target.rect);
   let faces: 'courtyard' | 'back-row' | 'road' = 'courtyard';
@@ -417,7 +673,10 @@ export const planGuide = (
   for (let i = 1; i < path.length; i++) {
     const last = pts[pts.length - 1];
     const isEnd = i === path.length - 1;
-    if (!isEnd && Math.hypot(path[i][0] - last[0], path[i][1] - last[1]) < minPx) continue;
+    if (!isEnd && Math.hypot(path[i][0] - last[0], path[i][1] - last[1]) < minPx) {
+      // Where every cell is mapped, a short leg may be what takes the route round a corner
+      if (!g.tight || clearLine(g, last, path[i + 1])) continue;
+    }
     pts.push(path[i]);
   }
   if (pts.length < 2) pts.push(path[path.length - 1]);
@@ -425,13 +684,17 @@ export const planGuide = (
   const steps: SiteGuideStep[] = [];
   let total = 0;
   let lastHeading = 0;
+  const legMeters = (i: number) => Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) * site.scale;
   for (let i = 0; i < pts.length - 1; i++) {
-    const meters = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) * site.scale;
-    total += meters;
-    const h = heading(pts[i], pts[i + 1]);
+    total += legMeters(i);
+    // A step round a corner is named after the real leg that follows it
+    let k = i;
+    while (g.tight && legMeters(k) < 3 && k < pts.length - 2) k++;
+    const meters = legMeters(k);
+    const h = heading(pts[k], pts[k + 1]);
     const dist = `${roundMeters(meters)} m`;
-    const through = passesThrough(site, pts[i], pts[i + 1]);
-    const way = `${dist} ${compass(h)}${through ? ` through the ${titleCase(through.label)}` : ''}`;
+    const through = passesThrough(site, pts[k], pts[k + 1]);
+    const way = `${dist} ${wayWord(site, h)}${stairsWord(site, pts[i], pts[k + 1])}${through ? ` through the ${titleCase(through.label)}` : ''}`;
     const title =
       i === 0
         ? entrance.id === HERE_ID
@@ -439,18 +702,22 @@ export const planGuide = (
           : `Start at the ${entrance.name}. Walk ${way}.`
         : `${turnWords(turnBetween(lastHeading, h))} and walk ${way}.`;
     steps.push({ kind: 'walk', title, from: i, to: i + 1, floor: null });
-    lastHeading = h;
+    if (k === i) lastHeading = h;
   }
 
   const end = pts[pts.length - 1];
-  const [a, b, c, d] = target.rect;
+  const [a, b, c, d] = b0 && (toStairs || !target.units.length) ? b0.stair : target.rect;
   const toBuilding = heading(end, [(a + c) / 2, (b + d) / 2]);
   const diff = turnBetween(lastHeading, toBuilding);
   const side = Math.abs(diff) < 35 ? 'straight ahead' : Math.abs(diff) > 145 ? 'behind you' : `on your ${diff > 0 ? 'right' : 'left'}`;
-  const name = target.units.length ? `Building ${target.label}` : target.label;
+  const name = targetName(target);
   const last = pts.length - 1;
-  const arriveTitle =
-    faces === 'back-row'
+  const units = `${target.units.length > 1 && !floor ? 'Units' : 'Unit'} ${floor ? unit : target.label}`;
+  const arriveTitle = b0
+    ? toStairs || !target.units.length
+      ? `${name}. The teal tower with the big ${b0.id} (orange in this view) is ${side}.`
+      : `${name}. ${units} ${target.units.length > 1 && !floor ? 'are' : 'is'} ${side}.`
+    : faces === 'back-row'
       ? `${name} is in the back row of this block, ${side}. Its doors face the road outside.`
       : faces === 'road'
         ? `${name} is ${side}, past the courtyard. Its doors face the road outside.`
@@ -461,7 +728,10 @@ export const planGuide = (
 
   if (target.units.length) {
     if (floor > 1) {
-      const title = toStairs
+      const known = target.sure?.[target.units.indexOf(unit!)] ?? true;
+      const title = b0
+        ? `Take the elevator or stairs to ${floorWord(floor)}.${known ? '' : ' Floor not confirmed: check the elevator panel.'}`
+        : toStairs
         ? `Take the stairs up to the ${floorWord(floor)} landing.`
         : `Take the stairs up to ${floorWord(floor)}.`;
       steps.push({ kind: 'stairs', title, from: last, to: last, floor });
@@ -470,8 +740,8 @@ export const planGuide = (
       kind: 'unit',
       title:
         floor > 0
-          ? `Unit ${unit}, ${floorWord(floor)}. You have arrived.`
-          : `Your unit is in this building: ${unitList(target.units)}.`,
+          ? `Unit ${unit}, ${floorWord(floor)}${target.where ? `: ${target.where}` : ''}. You have arrived.`
+          : `Your unit is in this building: ${unitList(target)}.`,
       from: last,
       to: last,
       floor: floor > 0 ? floor : null,
@@ -520,11 +790,29 @@ export const trailStatus = (site: Site, path: Pt[], p: Pt): TrailStatus => {
 const M_PER_DEG_LAT = 110_540;
 const mPerDegLng = (lat: number) => 111_320 * Math.cos((lat * Math.PI) / 180);
 
-/** GPS position to layout pixels, using the site centre as the layout origin (north up). */
-export const layoutFromCoords = (site: Site, p: Coords): Pt => [
-  site.origin[0] + ((p.longitude - site.center.longitude) * mPerDegLng(site.center.latitude)) / site.scale,
-  site.origin[1] - ((p.latitude - site.center.latitude) * M_PER_DEG_LAT) / site.scale,
-];
+/** GPS position to layout pixels, using the site centre as the layout origin. */
+export const layoutFromCoords = (site: Site, p: Coords): Pt => {
+  const east = ((p.longitude - site.center.longitude) * mPerDegLng(site.center.latitude)) / site.scale;
+  const north = ((p.latitude - site.center.latitude) * M_PER_DEG_LAT) / site.scale;
+  const up = ((site.upBearing ?? 0) * Math.PI) / 180;
+  return [
+    site.origin[0] + east * Math.cos(up) - north * Math.sin(up),
+    site.origin[1] - east * Math.sin(up) - north * Math.cos(up),
+  ];
+};
+
+/** Layout pixels back to a GPS position. */
+export const coordsFromLayout = (site: Site, [x, y]: Pt): Coords => {
+  const right = (x - site.origin[0]) * site.scale;
+  const ahead = (site.origin[1] - y) * site.scale;
+  const up = ((site.upBearing ?? 0) * Math.PI) / 180;
+  const east = right * Math.cos(up) + ahead * Math.sin(up);
+  const north = -right * Math.sin(up) + ahead * Math.cos(up);
+  return {
+    latitude: site.center.latitude + north / M_PER_DEG_LAT,
+    longitude: site.center.longitude + east / mPerDegLng(site.center.latitude),
+  };
+};
 
 export type WhereAmI =
   /** In the courtyard: the route can start here. `near` names the closest building. */
@@ -540,6 +828,16 @@ export const whereAmI = (site: Site, g: Grid, p: Coords): WhereAmI => {
   const meters = distanceMeters(site.center, p);
   if (meters > NEAR_COMPLEX_M) return { status: 'far', meters };
   const point = layoutFromCoords(site, p);
+  if (site.buildings) {
+    // GPS is off by a few metres between tall walls, so a spot near a path counts as on it
+    const open = inRect(point, site.walkArea) ? nearestOpen(g, cellOf(g, point)) : null;
+    const on = open === null ? null : centreOf(g, open);
+    if (!on || Math.hypot(on[0] - point[0], on[1] - point[1]) * site.scale > 15) return { status: 'outside', meters };
+    const close = site.buildings
+      .map((b) => ({ b, d: rectDistance(point, b.rect) * site.scale }))
+      .sort((m, n) => m.d - n.d)[0];
+    return { status: 'inside', point: on, near: close.d <= 25 ? `Building ${close.b.id} (${close.b.address})` : null };
+  }
   if (!isWalkableGround(site, point) || inRect(point, site.passages?.[0]?.rect ?? [0, 0, -1, -1])) {
     return { status: 'outside', meters };
   }

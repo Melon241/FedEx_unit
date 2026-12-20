@@ -69,7 +69,9 @@ Building and unit numbers are searched **only after you pick a complex**:
 | A street or address (`Oak St`, `1420 Oak`) | Matching pins |
 | A pin name or note (`front gate`) | Matching pins |
 
-Tap the chip's ✕, or press Backspace in an empty box, to leave the complex and search everywhere again. To find a plain house number outside a complex, use **Menu → Find address**, or tap the number on the map.
+Tap the chip's ✕, or press Backspace in an empty box, to leave the complex and search everywhere again. **Avalon Woodland Hills** has 12 buildings that all use the same unit numbers, so type the **street number and unit from the label**: `20528 312`. Tap the **Avalon complex** row, then the unit. Other ways that work: `20528 Ventura Blvd #312`, `avalon 312` (lists all 12 buildings to pick from) and `20528` (everything in that building). All 663 units are built in, so no pins are needed.
+
+To find a plain house number outside a complex, use **Menu → Find address**, or tap the number on the map.
 
 **Find address** (in the Menu) looks up any street address or house number. It works even if nobody has pinned that address yet, and it puts the place on the map as your target.
 
@@ -112,6 +114,14 @@ The **Target** banner appears.
 - The walk is **one step: Follow the blue trail**. Your blue dot moves with you. Under the view, a box says how far is left and what to do next ("On the trail · about 85 m to go. Bear left and walk 19 m west."). If you stray more than about 12 m from the trail, the box turns red, the phone buzzes, and a red dashed line points back to the trail. Press **Next** when you reach the building. Then come the stairs and the unit.
 - Two-storey buildings have an **open stairwell at their east end** (the right side on the map). For a floor 2 unit, the trail ends at the foot of those stairs, and the stairs glow orange in the 3D view.
 - Drag the 3D view to look around at any step.
+
+**Avalon Woodland Hills** works the same way, with these differences:
+- Ventura Blvd is at the bottom of the 3D view and the hill is at the top. The N on the compass still points north.
+- Routes start at the **Community Entrance on Ventura**, where you stand, or at the garage driveway by the building. They use the roads, paths and outdoor stairs on the community plan.
+- Every courtyard has a **teal tower with the building number**. For upstairs units the trail ends there: take the elevator or stairs, and the last step says which side and end of the courtyard the unit is on.
+- **Floor not confirmed** means the plan skips a floor below that unit (301 over 101, for example). Check the elevator panel.
+- The 3D heights and stairs are close, not exact, and the plan does not show locked gates.
+- Units found this way have **Where it is** instead of Steps & Photos, and the route is not recorded. If an admin saves a pin named like `20528 #312`, that pin is used instead, with its photo steps.
 
 **When your route is recorded,** a red **Recording your route** strip shows at the top. Recording only happens while the guide is open and you're within 1.5 km of the destination. It stops after 3 hours, or when you leave that area. If you lose signal, the recording is saved on the phone and sent when you're back online.
 

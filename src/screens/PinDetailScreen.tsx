@@ -4,8 +4,8 @@ import { usePinStepDetails } from '../hooks/usePinStepDetails';
 import { AuthImage } from '../components/AuthImage';
 import { PinPlanCard } from '../components/PinPlanCard';
 import { SiteReferenceCard } from '../components/SiteReferenceCard';
-import { matchPinTarget, pinInSite } from '../utils/siteRoute';
-import { BURBANK_SITE } from '../utils/siteModel';
+import { floorAt } from '../utils/siteRoute';
+import { complexOfPin } from '../utils/siteModel';
 import { unitFloors } from '../utils/unitFloors';
 import { bearingDegrees, cardinalDirection, distanceMeters, formatDistance } from '../utils/geo';
 import type { Pin } from '../api/pins';
@@ -29,18 +29,22 @@ const ARRIVAL_RADIUS_METERS = 20;
 const NEW_STEP_TARGET = '__new-step__';
 
 export const PinDetailScreen = ({ pin, role, initialUnit = null, onClose }: PinDetailScreenProps) => {
-  // Units in the pin name with their floors: the lower number is floor 1
-  const floors = useMemo(() => unitFloors(pin.name), [pin.name]);
-  // A building of a mapped complex (Burbank): the reference is the site map, not an uploaded plan
-  const siteTarget = useMemo(
-    () => (pinInSite(BURBANK_SITE, pin) ? matchPinTarget(BURBANK_SITE, pin.name) : null),
-    [pin]
+  // A building of a mapped complex: the reference is the site map, not an uploaded plan
+  const mapped = useMemo(() => complexOfPin(pin), [pin]);
+  const siteTarget = mapped?.target ?? null;
+  // Units in the pin name with their floors: from the complex's plan, else the lower number is floor 1
+  const floors = useMemo(
+    () =>
+      siteTarget?.building
+        ? siteTarget.units.map((u, i) => ({ unit: u, floor: floorAt(siteTarget, i) }))
+        : unitFloors(pin.name),
+    [pin.name, siteTarget]
   );
   const [unit, setUnit] = useState<number | null>(() => {
     if (initialUnit !== null && floors.some((f) => f.unit === initialUnit)) return initialUnit;
     if (floors.length === 1) return floors[0].unit;
     const floor = Number(pin.floor);
-    return Number.isInteger(floor) && floor >= 1 ? (floors[floor - 1]?.unit ?? null) : null;
+    return Number.isInteger(floor) && floor >= 1 ? (floors.find((f) => f.floor === floor)?.unit ?? null) : null;
   });
   const unitFloor = floors.find((f) => f.unit === unit)?.floor ?? null;
   const { location, errorMsg } = useLocation();
@@ -312,8 +316,8 @@ export const PinDetailScreen = ({ pin, role, initialUnit = null, onClose }: PinD
           {statusNotice ? <div className="info-notice">{statusNotice}</div> : null}
         </div>
 
-        {siteTarget ? (
-          <SiteReferenceCard site={BURBANK_SITE} target={siteTarget} unit={unit} onUnit={setUnit} />
+        {mapped && siteTarget ? (
+          <SiteReferenceCard site={mapped.complex.site} target={siteTarget} unit={unit} onUnit={setUnit} />
         ) : (
           <PinPlanCard pinId={pin.id} role={role} />
         )}

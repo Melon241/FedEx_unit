@@ -7,7 +7,7 @@ import type { Site } from './siteRoute.ts';
 import { type Complex, isNumberOnly, parseComplexQuery, searchComplex } from './complexes.ts';
 
 const site = siteJson as unknown as Site;
-const burbank: Complex = { id: 'burbank', name: 'Burbank', aliases: ['burbank', '18307'], site };
+const burbank: Complex = { id: 'burbank', name: 'Burbank', aliases: ['burbank', '18307'], site, modelUrl: '' };
 const all = [burbank];
 
 const at = { latitude: site.center.latitude + 0.0005, longitude: site.center.longitude };

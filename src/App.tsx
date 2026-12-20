@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MapDisplay } from './components/MapDisplay';
 import { PinDetailScreen } from './screens/PinDetailScreen';
 import { GuideScreen } from './screens/GuideScreen';
+import { PlanPlaceScreen } from './screens/PlanPlaceScreen';
 import { clearGuideCache } from './utils/guideCache';
 import { startUploadQueue } from './utils/runTracker';
 import { LoginScreen } from './screens/LoginScreen';
@@ -21,8 +22,8 @@ import {
   type AuthSession,
 } from './api/auth';
 import { createAddRequest } from './api/requests';
-import { COMPLEXES } from './utils/siteModel';
-import { isNumberOnly, parseComplexQuery, searchComplex } from './utils/complexes';
+import { COMPLEXES, planPinsOf } from './utils/siteModel';
+import { isNumberOnly, isPlanPin, parseComplexQuery, searchComplex } from './utils/complexes';
 
 type Building = {
   id: string;
@@ -317,7 +318,8 @@ export default function App() {
     for (const p of pins) merged.set(p.id, p);
     for (const p of searchedPins) merged.set(p.id, p);
     for (const p of complexPins) merged.set(p.id, p);
-    if (selectedPin) merged.set(selectedPin.id, selectedPin);
+    // Places from a community plan are shown as a destination, not as a saved pin that can be edited
+    if (selectedPin && !isPlanPin(selectedPin.id)) merged.set(selectedPin.id, selectedPin);
     return Array.from(merged.values());
   }, [pins, searchedPins, complexPins, selectedPin]);
 
@@ -359,7 +361,7 @@ export default function App() {
       complexSearch
         ? searchComplex(
             complexSearch.complex,
-            [...complexPins, ...pins, ...searchedPins],
+            [...planPinsOf(complexSearch.complex), ...complexPins, ...pins, ...searchedPins],
             // Until the complex is picked, the rest of the search is not looked up
             complexSearch.typed ? '' : complexSearch.rest
           )
@@ -376,6 +378,20 @@ export default function App() {
       ? { key: `complex:${complex.id}`, ...complex.site.center, zoom: 17 }
       : null;
   }, [complexId]);
+
+  const planDestination = useMemo<Building | null>(
+    () =>
+      selectedPin && isPlanPin(selectedPin.id)
+        ? {
+            id: selectedPin.id,
+            name: selectedPin.name,
+            address: selectedPin.address ?? undefined,
+            entranceLat: selectedPin.latitude,
+            entranceLng: selectedPin.longitude,
+          }
+        : null,
+    [selectedPin]
+  );
 
   const pickComplex = (id: string, rest: string) => {
     setComplexId(id);
@@ -565,6 +581,7 @@ export default function App() {
                         >
                           <div className="result-title">{pin.name}</div>
                           <div className="result-subtitle">
+                            {isPlanPin(pin.id) && unit !== null ? `${pin.building}. ` : ''}
                             {unit !== null
                               ? `Unit ${unit}${floor ? `, floor ${floor}` : ''} · ${complexSearch.complex.name}`
                               : `${complexSearch.complex.name} complex`}
@@ -746,7 +763,7 @@ export default function App() {
                 className="banner-btn banner-btn-primary"
                 onClick={() => setInspectedPin(selectedPin)}
               >
-                Steps &amp; Photos
+                {isPlanPin(selectedPin.id) ? 'Where it is' : <>Steps &amp; Photos</>}
               </button>
             ) : null}
             {selectedPin ? (
@@ -770,8 +787,8 @@ export default function App() {
 
       <MapDisplay
         role={session.user.role}
-        destination={selectedDestination}
-        selectedPin={selectedPin}
+        destination={planDestination ?? selectedDestination}
+        selectedPin={planDestination ? null : selectedPin}
         query={numberWithoutComplex ? '' : searchQuery}
         pinFilterIds={complexPinIds}
         focus={complexFocus}
@@ -807,6 +824,19 @@ export default function App() {
 
       {inspectedPin ? (
         <div className="detail-overlay">
+          {isPlanPin(inspectedPin.id) ? (
+            <PlanPlaceScreen
+              key={inspectedPin.id}
+              pin={inspectedPin}
+              initialUnit={pickedUnit?.pinId === inspectedPin.id ? pickedUnit.unit : null}
+              onGuide={(unit) => {
+                setPickedUnit(unit !== null ? { pinId: inspectedPin.id, unit } : null);
+                setInspectedPin(null);
+                setGuidePin(inspectedPin);
+              }}
+              onClose={() => setInspectedPin(null)}
+            />
+          ) : (
           <PinDetailScreen
             key={inspectedPin.id}
             pin={inspectedPin}
@@ -817,6 +847,7 @@ export default function App() {
               void refreshPins();
             }}
           />
+          )}
         </div>
       ) : null}
     </div>

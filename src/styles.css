@@ -2350,7 +2350,7 @@ textarea::placeholder {
   overflow: auto;
 }
 
-/* 3D site view (Burbank complex guide) */
+/* 3D site view (mapped complexes) */
 .site3d {
   position: relative;
   width: 100%;
@@ -2578,3 +2578,15 @@ textarea::placeholder {
 .site-ref-small { font-size: 22px; fill: #3a3a3a; stroke-width: 5px; }
 .site-ref-end { text-anchor: end; }
 .site-ref-north { font-size: 34px; fill: var(--ink); stroke-width: 6px; }
+
+/* "Where it is" for a place from a community plan */
+.plan-place-actions {
+  grid-template-columns: 1fr 1fr;
+}
+
+.plan-place-card {
+  flex: 1;
+  min-height: 0;
+  margin-top: 10px;
+  overflow: auto;
+}
