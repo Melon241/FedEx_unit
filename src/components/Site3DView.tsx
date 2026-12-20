@@ -10,6 +10,7 @@ import {
   OFF_TRAIL_M,
   trailStatus,
   unitMeshName,
+  unitsOnFloor,
   type Pt,
   type Site,
   type SiteGuidePlan,
@@ -124,6 +125,30 @@ const joinParts = (part: THREE.Object3D) => {
     joined.add(mesh);
   }
   return joined;
+};
+
+/** A unit number lying flat, readable from above with the hill at the top. */
+const numberPlate = (text: string, width: number, strong: boolean) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = strong ? '#111111' : '#ffffff';
+  ctx.fillRect(0, 0, 192, 96);
+  ctx.fillStyle = strong ? '#ffc800' : '#16181a';
+  ctx.font = 'bold 88px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 96, 52, 180);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, width / 2),
+    new THREE.MeshBasicMaterial({ map: texture, depthTest: false, transparent: true })
+  );
+  plate.rotation.x = -Math.PI / 2;
+  plate.renderOrder = strong ? 8 : 7;
+  return plate;
 };
 
 const tube = (points: THREE.Vector3[], radius: number, color: number, opacity: number) => {
@@ -273,12 +298,15 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     scene.add(offLine);
 
     const byName = new Map<string, THREE.Object3D>();
+    const buildings = new Map<string, { joined: THREE.Group; parts: THREE.Object3D }>();
+    let disposed = false;
+    setReady(false);
     world.current = {
       scene,
       camera,
       controls,
       byName,
-      buildings: new Map(),
+      buildings,
       routeGroup,
       arrows: [],
       arrowLine: null,
@@ -294,6 +322,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       model.slice(0),
       '',
       (gltf) => {
+        // The view closed while the model was loading
+        if (disposed) return;
         gltf.scene.traverse((o) => {
           if (o.name) byName.set(o.name, o);
           if ((o as THREE.Mesh).isMesh) {
@@ -318,12 +348,14 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
           const joined = joinParts(parts);
           parts.visible = false;
           gltf.scene.add(joined);
-          world.current?.buildings.set(b.id, { joined, parts });
+          buildings.set(b.id, { joined, parts });
         }
         scene.add(gltf.scene);
         setReady(true);
       },
-      () => setFailed('The 3D model could not be read.')
+      () => {
+        if (!disposed) setFailed('The 3D model could not be read.');
+      }
     );
 
     const resize = () => {
@@ -373,6 +405,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     frame = requestAnimationFrame(tick);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
       controls.dispose();
@@ -401,6 +434,40 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     w.arrows = [];
     w.arrowLine = null;
     if (!plan) return;
+    const step = stepIndex !== null ? plan.steps[stepIndex] : null;
+
+    const addArrows = (points: THREE.Vector3[], overlay = false) => {
+      const line = new Polyline(points);
+      const count = Math.max(2, Math.min(24, Math.round(line.length / 6)));
+      const geometry = new THREE.ConeGeometry(0.55, 1.4, 3);
+      geometry.rotateX(Math.PI / 2); // tip along +z, flat on the ground
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.6,
+        depthTest: !overlay,
+        transparent: overlay,
+      });
+      for (let i = 0; i < count; i++) {
+        const arrow = new THREE.Mesh(geometry, material);
+        if (overlay) arrow.renderOrder = 7;
+        w.routeGroup.add(arrow);
+        w.arrows.push(arrow);
+      }
+      w.arrowLine = line;
+    };
+
+    if (step?.floorPath && step.floor !== null) {
+      // Upstairs only the way along that floor shows, over the walkways and railings
+      const y = (plan.target.building?.base ?? 0) + (step.floor - 1) * site.floorHeight + 0.8;
+      const points = step.floorPath.map((p) => toVec(p).setY(y));
+      const way = tube(points, 0.4, COLOR_ROUTE, 0.95);
+      (way.material as THREE.MeshStandardMaterial).depthTest = false;
+      way.renderOrder = 6;
+      w.routeGroup.add(way);
+      addArrows(points, true);
+      return;
+    }
 
     const all = drape(plan.path);
     // One trail for the whole walk, thick enough to follow from above
@@ -413,7 +480,6 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       w.routeGroup.add(through);
     }
 
-    const step = stepIndex !== null ? plan.steps[stepIndex] : null;
     let arrowPts = all;
     if (step && step.kind === 'walk') {
       arrowPts = drape(plan.path.slice(step.from, step.to + 1));
@@ -429,19 +495,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     startPin.position.copy(all[0]).setY(all[0].y - 0.05);
     w.routeGroup.add(startPin);
 
-    if (arrowPts.length >= 2) {
-      const line = new Polyline(arrowPts);
-      const count = Math.max(2, Math.min(24, Math.round(line.length / 6)));
-      const geometry = new THREE.ConeGeometry(0.55, 1.4, 3);
-      geometry.rotateX(Math.PI / 2); // tip along +z, flat on the ground
-      const material = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.6 });
-      for (let i = 0; i < count; i++) {
-        const arrow = new THREE.Mesh(geometry, material);
-        w.routeGroup.add(arrow);
-        w.arrows.push(arrow);
-      }
-      w.arrowLine = line;
-    }
+    if (arrowPts.length >= 2) addArrows(arrowPts);
   }, [plan, stepIndex, ready]);
 
   // ------------------------------------------------------------ highlight the unit, cut floors, move the camera
@@ -503,7 +557,39 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
               : tint
         );
       });
-      if (target.building && cutFloor !== null) {
+      if (target.building && step?.kind === 'floor') {
+        // Cut the whole building open at this floor, with the number on each unit of it
+        for (const s of site.stacks) {
+          if (s.building !== target.building.id) continue;
+          hide(w.byName.get(`label_${s.id}`));
+          hide(w.byName.get(`roof_${s.id}`));
+          s.units.forEach((u, i) => {
+            if ((s.unitFloors?.[i] ?? i + 1) > step.floor!) hide(w.byName.get(unitMeshName(s, u)));
+          });
+        }
+        const plates = new THREE.Group();
+        for (const u of unitsOnFloor(site, target.building.id, step.floor!)) {
+          const mesh = w.byName.get(unitMeshName(target, u.unit));
+          if (!mesh) continue;
+          const own = u.unit === plan.unit;
+          if (!own) paint(mesh, tint);
+          const top = new THREE.Box3().setFromObject(mesh).max.y;
+          const [a, b, c, d] = u.rect;
+          const plate = numberPlate(String(u.unit), Math.min(own ? 5 : 4.2, (c - a) * site.scale * 0.9), own);
+          plate.position.copy(toVec([(a + c) / 2, (b + d) / 2])).setY(top + 0.1);
+          plates.add(plate);
+        }
+        w.scene.add(plates);
+        w.restore.push(() => {
+          w.scene.remove(plates);
+          for (const mesh of meshesOf(plates)) {
+            const material = mesh.material as THREE.MeshBasicMaterial;
+            material.map?.dispose();
+            material.dispose();
+            mesh.geometry.dispose();
+          }
+        });
+      } else if (target.building && cutFloor !== null) {
         // Units of other stacks on top of this one (Buildings 9 and 12) open up as well
         const [a, b, c, d] = target.rect;
         for (const s of site.stacks) {
@@ -534,13 +620,13 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       }
       const markerFloor = plan.unit !== null ? floorOfUnit(target, plan.unit) : target.floors;
       // Towards the tower while going to it, then over the unit
-      const toTower = !!target.building && (!target.units.length || (viaTower && step?.kind !== 'unit' && step !== null));
+      const toTower = !!target.building && (!target.units.length || (viaTower && (step?.kind === 'arrive' || step?.kind === 'stairs')));
       const [a, b, c, d] = toTower ? target.building!.stair : target.rect;
       w.marker.position.copy(toVec([(a + c) / 2, (b + d) / 2], 0));
       // Avalon roofs have lofts, and the towers stand above them
       const extra = target.building ? (toTower ? 21 - target.floors * H : cutFloor !== null ? 0 : 3) : 0;
       w.markerBaseY = base + (cutFloor !== null && !toTower ? markerFloor : target.floors) * H + 3 + extra;
-      w.marker.visible = true;
+      w.marker.visible = step?.kind !== 'floor';
     }
 
     // Camera framing for this step
@@ -554,6 +640,11 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         // Whole route from the south, so north is up like on the map; the driver's dot too
         const extra = youRef.current ? [toVec(youRef.current, 0)] : [];
         frame = fitFrame(w.camera, [...pts, centre, ...extra], new THREE.Vector3(0, -1.1, site.buildings ? -0.5 : -0.8), site.buildings ? 14 : 8);
+      } else if (step.floorPath && step.floor !== null) {
+        // Nearly straight down on the tower, the unit and the way between them
+        const y = base + step.floor * H;
+        const corners: Pt[] = [...step.floorPath, [a, b], [c, d]];
+        frame = fitFrame(w.camera, corners.map((p) => toVec(p).setY(y)), new THREE.Vector3(0, -1.1, -0.3), 5);
       } else if (step.kind === 'walk') {
         // Behind the walker, looking the way they go
         const from = pts[step.from];

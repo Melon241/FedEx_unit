@@ -15,6 +15,7 @@ import {
   matchPinTarget,
   pinInSite,
   planGuide,
+  unitsOnFloor,
   whereAmI,
 } from './siteRoute.ts';
 import { type Complex, isPlanPin, parseComplexQuery, planPins, searchComplex } from './complexes.ts';
@@ -117,12 +118,12 @@ test('steps name the building, its tower, the floor and the side of the courtyar
   const plan = planGuide(site, grid, matchPinTarget(site, '20528 #312')!, 312, 'gate')!;
   assert.match(plan.steps[0].title, /^Start at the Community Entrance on Ventura\. Walk \d+ m uphill/);
   assert.ok(plan.steps.some((s) => s.kind === 'walk' && /up the stairs/.test(s.title)));
-  const [arrive, up, unit] = plan.steps.slice(-3);
+  const [arrive, up, , unit] = plan.steps.slice(-4);
   assert.match(arrive.title, /^Building 11 \(20528\)\. The teal tower with the big 11/);
   assert.equal(up.title, 'Take the elevator or stairs to floor 3.');
   assert.match(unit.title, /^Unit 312, floor 3: hill side of the courtyard, west end\./);
   const loft = planGuide(site, grid, matchPinTarget(site, '20528 #301')!, 301, 'gate')!;
-  assert.match(loft.steps.at(-2)!.title, /Floor not confirmed: check the elevator panel/);
+  assert.match(loft.steps.at(-3)!.title, /Floor not confirmed: check the elevator panel/);
 });
 
 test('GPS: the plan is turned and scaled onto the real buildings', () => {
@@ -139,4 +140,35 @@ test('where am I: in a courtyard, near the complex, or far away', () => {
   assert.equal(inside.status === 'inside' && inside.near, 'Building 5 (20504)');
   assert.equal(whereAmI(site, grid, coordsFromLayout(site, [440, 130])).status, 'outside');
   assert.equal(whereAmI(site, grid, { latitude: 34.2, longitude: -118.58 }).status, 'far');
+});
+
+test('floor view: every upstairs unit gets a way from the tower to the unit, on its own floor', () => {
+  for (const s of site.stacks) {
+    const b = site.buildings!.find((x) => x.id === s.building)!;
+    s.units.forEach((unit, i) => {
+      const floor = s.unitFloors![i];
+      const plan = planGuide(site, grid, matchPinTarget(site, `${b.address} #${unit}`)!, unit, 'gate')!;
+      const step = plan.steps.find((x) => x.kind === 'floor');
+      if (floor === 1) return assert.equal(step, undefined);
+      assert.ok(step?.floorPath, `${b.address} ${unit}`);
+      assert.equal(step.floor, floor);
+      const [x0, y0, x1, y1] = s.rect;
+      const [x, y] = step.floorPath.at(-1)!;
+      assert.ok(x > x0 && x < x1 && y > y0 && y < y1, 'ends in the unit');
+      assert.ok(step.floorPath.length >= 3);
+      // Units named on the way are real, on this floor, and not the unit itself
+      const here = unitsOnFloor(site, b.id, floor).map((u) => u.unit);
+      const named = (step.title.match(/past (.*), to/)?.[1].match(/\d+/g) ?? []).map(Number);
+      for (const n of named) assert.ok(here.includes(n) && n !== unit, step.title);
+    });
+  }
+});
+
+test('floor view wording', () => {
+  const title = (pin: string, unit: number) =>
+    planGuide(site, grid, matchPinTarget(site, pin)!, unit, 'gate')!.steps.find((x) => x.kind === 'floor')!.title;
+  assert.equal(title('20528 #312', 312), 'On floor 3, go toward the west end, past 307 and 309, to 312.');
+  assert.equal(title('20528 #301', 301), 'On floor 3, go toward the east end, past 305 through 302, to 301.');
+  assert.match(title('20528 #308', 308), /It is at the back, on the hill side\.$/);
+  assert.match(title('20528 #313', 313), /^On floor 3, cross to the Ventura side, then go toward the west end, past /);
 });

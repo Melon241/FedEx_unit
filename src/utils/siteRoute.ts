@@ -448,9 +448,11 @@ class Heap {
 }
 
 /** Straight line between two points stays on open cells, and off the walls when `roomy`. */
-const clearLine = (g: Grid, a: Pt, b: Pt, roomy = false) => {
+const clearLine = (g: Grid, a: Pt, b: Pt, roomy = false, coarse = false): boolean => {
+  // On the fine map most lines are blocked somewhere obvious: a quick look first rules those out
+  if (g.tight && !coarse && !clearLine(g, a, b, roomy, true)) return false;
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const steps = Math.max(1, Math.ceil(len / (g.cell / (g.tight ? 8 : 2))));
+  const steps = Math.max(1, Math.ceil(len / (coarse ? 2 : g.cell / (g.tight ? 8 : 2))));
   for (let k = 0; k <= steps; k++) {
     const t = k / steps;
     const i = cellOf(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
@@ -466,6 +468,22 @@ const clearLine = (g: Grid, a: Pt, b: Pt, roomy = false) => {
  * Returns layout points, or null when the building cannot be reached.
  */
 export const findRoute = (g: Grid, from: Pt, target: Rect, reachPx = 16): Pt[] | null => {
+  // Units of a building share most of their way, so switching between them reuses it
+  let known = foundRoutes.get(g);
+  if (!known) foundRoutes.set(g, (known = new Map()));
+  const key = [...from, ...target, reachPx].join();
+  let route = known.get(key);
+  if (route === undefined) {
+    route = searchRoute(g, from, target, reachPx);
+    if (known.size >= 1000) known.clear();
+    known.set(key, route);
+  }
+  return route;
+};
+
+const foundRoutes = new WeakMap<Grid, Map<string, Pt[] | null>>();
+
+const searchRoute = (g: Grid, from: Pt, target: Rect, reachPx: number): Pt[] | null => {
   const start = nearestOpen(g, cellOf(g, from));
   if (start === null) return null;
   const n = g.blocked.length;
@@ -538,7 +556,7 @@ export const findRoute = (g: Grid, from: Pt, target: Rect, reachPx = 16): Pt[] |
 
 // ------------------------------------------------------------------ steps
 
-export type GuideStepKind = 'walk' | 'arrive' | 'stairs' | 'unit';
+export type GuideStepKind = 'walk' | 'arrive' | 'stairs' | 'floor' | 'unit';
 export type SiteGuideStep = {
   kind: GuideStepKind;
   title: string;
@@ -547,6 +565,8 @@ export type SiteGuideStep = {
   to: number;
   /** Floor to show cut open, for the stairs and unit steps */
   floor: number | null;
+  /** On the 'floor' step: the way to go from the tower to the unit, at that floor's height */
+  floorPath?: Pt[];
 };
 export type SiteGuidePlan = {
   path: Pt[];
@@ -626,6 +646,53 @@ const passesThrough = (site: Site, a: Pt, b: Pt) =>
     }
     return false;
   });
+
+const rectCentre = ([a, b, c, d]: Rect): Pt => [(a + c) / 2, (b + d) / 2];
+
+/** Units of a building on one floor, with their outline. */
+export const unitsOnFloor = (site: Site, buildingId: string, floor: number) =>
+  site.stacks
+    .filter((s) => s.building === buildingId)
+    .flatMap((s) =>
+      s.units.filter((_, i) => (s.unitFloors?.[i] ?? i + 1) === floor).map((unit) => ({ unit, rect: s.rect, where: s.where }))
+    );
+
+/** 06, 08 and 10 are behind the units on the courtyard, facing the hill. */
+const isBackUnit = (unit: number) => [6, 8, 10].includes(unit % 100);
+
+/**
+ * From the tower to a unit on its floor. The plan gives the order of the units but not the upstairs
+ * walkways, so the way follows the courtyard, which they run along, and ends at the unit.
+ */
+const floorLeg = (site: Site, g: Grid, target: SiteTarget, unit: number, floor: number) => {
+  const b = target.building!;
+  const tower = rectCentre(b.stair);
+  const end = rectCentre(target.rect);
+  const along = target.at ? findRoute(g, b.stairAt, [...target.at, ...target.at] as Rect, g.cell) : null;
+  const path: Pt[] = [tower, ...(along ?? [b.stairAt]), end];
+
+  const hillSide = target.where?.startsWith('hill') ?? true;
+  const dx = end[0] - tower[0];
+  const near = Math.abs(dx) * site.scale < 6;
+  const passed = unitsOnFloor(site, b.id, floor)
+    .filter((u) => u.unit !== unit && !isBackUnit(u.unit) && (u.where?.startsWith('hill') ?? true) === hillSide)
+    .map((u) => ({ unit: u.unit, x: rectCentre(u.rect)[0] }))
+    .filter((u) => (u.x - tower[0]) * dx > 0 && Math.abs(u.x - end[0]) > 1 && Math.abs(u.x - tower[0]) < Math.abs(dx))
+    .sort((m, n) => Math.abs(m.x - tower[0]) - Math.abs(n.x - tower[0]))
+    .map((u) => u.unit);
+  const past =
+    passed.length === 0
+      ? ''
+      : passed.length <= 3
+        ? `, past ${passed.length === 1 ? passed[0] : `${passed.slice(0, -1).join(', ')} and ${passed.at(-1)}`}`
+        : `, past ${passed[0]} through ${passed.at(-1)}`;
+  const cross = hillSide ? '' : 'cross to the Ventura side, then ';
+  const back = isBackUnit(unit) ? ' It is at the back, on the hill side.' : '';
+  const title = near
+    ? `On ${floorWord(floor)}, ${unit} is ${hillSide ? 'right by the tower' : 'across the courtyard from the tower, on the Ventura side'}.`
+    : `On ${floorWord(floor)}, ${cross}go toward the ${dx > 0 ? 'west' : 'east'} end${past}, to ${unit}.`;
+  return { path, title: title + back };
+};
 
 const titleCase = (s: string) => s.toLowerCase().replace(/\b[a-z]/g, (m) => m.toUpperCase());
 
@@ -735,6 +802,10 @@ export const planGuide = (
         ? `Take the stairs up to the ${floorWord(floor)} landing.`
         : `Take the stairs up to ${floorWord(floor)}.`;
       steps.push({ kind: 'stairs', title, from: last, to: last, floor });
+      if (b0) {
+        const leg = floorLeg(site, g, target, unit!, floor);
+        steps.push({ kind: 'floor', title: leg.title, from: last, to: last, floor, floorPath: leg.path });
+      }
     }
     steps.push({
       kind: 'unit',

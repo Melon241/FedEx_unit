@@ -703,6 +703,8 @@ export function GuideScreen({
             <div className="guide-hint">
               {current.site === 'follow'
                 ? 'Your blue dot moves with you. Press Next when you reach the building.'
+                : current.site !== undefined && sitePlan?.steps[current.site]?.kind === 'floor'
+                ? 'The line shows which way to go, not the exact hallway. Unit numbers are from the community plan.'
                 : current.site !== undefined
                 ? 'Drag the 3D view to look around. Swipe the text, or use Next and Back.'
                 : 'Swipe left for the next step, right to go back.'}

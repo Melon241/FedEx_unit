@@ -118,7 +118,7 @@ The **Target** banner appears.
 **Avalon Woodland Hills** works the same way, with these differences:
 - Ventura Blvd is at the bottom of the 3D view and the hill is at the top. The N on the compass still points north.
 - Routes start at the **Community Entrance on Ventura**, where you stand, or at the garage driveway by the building. They use the roads, paths and outdoor stairs on the community plan.
-- Every courtyard has a **teal tower with the building number**. For upstairs units the trail ends there: take the elevator or stairs, and the last step says which side and end of the courtyard the unit is on.
+- Every courtyard has a **teal tower with the building number**. For upstairs units the trail ends there: take the elevator or stairs. The **floor view** comes next: the building cut open at that floor, with the unit numbers on it and a line from the tower to the unit. It also says which units you pass ("On floor 3, go toward the west end, past 307 and 309, to 312"). The line shows which way to go, not the exact hallway or door.
 - **Floor not confirmed** means the plan skips a floor below that unit (301 over 101, for example). Check the elevator panel.
 - The 3D heights and stairs are close, not exact, and the plan does not show locked gates.
 - Units found this way have **Where it is** instead of Steps & Photos, and the route is not recorded. If an admin saves a pin named like `20528 #312`, that pin is used instead, with its photo steps.
