@@ -57,10 +57,14 @@ export const planPinsOf = (complex: Complex): Pin[] => {
  * Tries the network first so a rebuilt model reaches drivers.
  */
 export const loadSiteModel = async (url: string): Promise<ArrayBuffer> => {
-  try {
-    const res = await fetch(url);
+  const download = async (cache: RequestCache) => {
+    const res = await fetch(url, { cache });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
+    return res.blob();
+  };
+  try {
+    // The browser's cache can fail while it swaps an old model for a rebuilt one: then go round it
+    const blob = await download('default').catch(() => download('no-store'));
     await savePhoto(url, blob);
     return await blob.arrayBuffer();
   } catch (e) {

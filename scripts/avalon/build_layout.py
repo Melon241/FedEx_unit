@@ -15,6 +15,12 @@ Where things come from
   OpenStreetMap (LA County survey). They match to well under a metre.
 - Courtyard heights: county roof heights less the storeys. Road heights are estimated from the same
   data and the street photos, so slopes are right in shape but only good to a metre or two.
+- Elevators: the plan draws the shaft in Buildings 9 and 12, between the courtyard and unit 07. The
+  photos of 9 and 10 show the teal tower standing exactly there, with open galleries on its hill
+  side. The other buildings have the same outline, so their tower is put in the same place.
+- Courtyard level of Buildings 9 and 12: the signs in the photo of 9 send you to 218-223 from the
+  courtyard, and its upper bridges are where floors 4 and 5 would be, so that courtyard is floor 2.
+  12 has the same units and is taken to be the same.
 """
 
 import base64
@@ -55,9 +61,11 @@ BUILD = {
     3: ((279, 392, 403, 466), 6.0), 4: ((148, 391, 273, 465), 4.5),
     5: ((148, 300, 273, 375), 16.5), 6: ((279, 301, 403, 376), 17.0),
     7: ((409, 302, 533, 377), 20.5), 8: ((592, 302, 717, 377), 14.3),
-    9: ((608, 203, 733, 277), 20.0), 10: ((477, 202, 602, 277), 23.0),
-    11: ((343, 202, 468, 276), 22.5), 12: ((212, 201, 337, 275), 21.5),
+    9: ((608, 203, 733, 277), 23.0), 10: ((477, 202, 602, 277), 23.0),
+    11: ((343, 202, 468, 276), 22.5), 12: ((212, 201, 337, 275), 23.5),
 }
+# Floor number at courtyard level, where it is not 1
+COURT_FLOOR = {9: 2, 12: 2}
 MAIL = {1: (622, 433), 2: (487, 431), 3: (323, 431), 4: (228, 431), 5: (228, 340), 6: (323, 341),
         7: (488, 342), 8: (637, 342), 9: (652, 243), 10: (557, 242), 11: (388, 242), 12: (291, 241)}
 
@@ -131,6 +139,7 @@ def hill_cells(wing, anchors):
     return out
 
 
+LEASING_X = 522.9
 buildings, wings_out, stacks, details = [], [], [], []
 for b, (bx, court) in BUILD.items():
     mine = [w for w in walls if box(*bx).contains(w.centroid)]
@@ -159,6 +168,8 @@ for b, (bx, court) in BUILD.items():
                 cells = {k: whole["2" + k[1:]] for k in anchors}
             else:
                 cells = row_cells(shape, anchors)
+            if b == 7 and "122" in cells:  # the plan draws the leasing office at the end of this row
+                cells["122"] = biggest(cells["122"].intersection(box(0, 0, LEASING_X, 999)))
             for k, cell in cells.items():
                 assert cell is not None and cell.area > 15, (b, k)
                 details.append({"b": b, "kind": kind, "unit": k, "floor": f, "cell": cell})
@@ -201,9 +212,48 @@ for w in walls:
     dr.polygon(to(w.exterior.coords), fill=KINDS.index("wall"))
 for mx, my in MAIL.values():
     dr.rectangle([((mx - 1.8 - X0) * SS, (my - 2.6 - Y0) * SS), ((mx + 1.8 - X0) * SS, (my + 2.6 - Y0) * SS)], fill=KINDS.index("wall"))
+def tower_of(B):
+    """The open galleries beside unit 07, and the elevator shaft on their Ventura side."""
+    us = units[B["id"]]
+    x7, y7 = us["107"]
+    x5 = us[next(k for k in us if k.endswith("05"))][0]
+    right = x5 > x7
+    s = min((s for s in plan["lines"] if len(s) == 12), key=lambda s: Polygon(s).distance(Point(x7, y7)))
+    xs = [q[0] for q in s]
+    y0 = min(q[1] for q in s)
+    xe = max(xs) if right else min(xs)
+    gallery = [xe - 5.2, y0 + 0.2, xe, y0 + 9.4] if right else [xe, y0 + 0.2, xe + 5.2, y0 + 9.4]
+    shaft = [xe - 2.7, y0 + 11.9, xe, y0 + 19.9] if right else [xe, y0 + 11.9, xe + 2.7, y0 + 19.9]
+    return gallery, shaft, right
+
+
+# Towers and planters stand in the courtyard: nobody walks through them
+COURT_PLANTERS = {}
+for B in buildings:
+    b = B["id"]
+    B["gallery"], B["tower"], B["right"] = tower_of(B)
+    row_y, low_y = B["row"].bounds[3], B["row118"].bounds[1]
+    mine = []
+    for g in plan["ground"]:
+        if g["k"] == "planter":
+            q = Polygon(g["p"]).buffer(0)
+            if q.area < 30 and row_y - 1 < q.centroid.y < low_y + 1 and B["row"].bounds[0] < q.centroid.x < B["row"].bounds[2]:
+                mine.append(q.bounds)
+    if not mine and b in (1, 8):  # drawn here as outlines only
+        c = (B["row"].bounds[0] + B["row"].bounds[2]) / 2
+        mine = [(c - 4.5, row_y + 2.8, c + 4.5, row_y + 5.1), (c - 4.5, low_y - 3.4, c + 4.5, low_y - 1.1)]
+    if mine:  # the photos show the plan's pair of planters repeated along the courtyard
+        x0, x1 = min(m[0] for m in mine), max(m[2] for m in mine)
+        ys = sorted({(round(m[1], 1), round(m[3], 1)) for m in mine})
+        lo, hi = B["row"].bounds[0] + 2, B["row"].bounds[2] - 2
+        spots = [(x0, x1)] + [(c - 2.6, c + 2.6) for c in ((x0 - 9), (x1 + 9)) if lo < c - 2.6 and c + 2.6 < hi]
+        COURT_PLANTERS[b] = [[a, y0, c, y1] for a, c in spots for y0, y1 in ys if not (b == 2 and y0 > 430 and c > 515)]
+for rect in [B["tower"] for B in buildings] + [q for qs in COURT_PLANTERS.values() for q in qs]:
+    dr.rectangle([to([rect[:2]])[0], to([rect[2:]])[0]], fill=KINDS.index("wall"))
 cls4 = np.asarray(big)
-WALK = [KINDS.index(k) for k in ("road", "sidewalk", "paving", "paver", "brick")]
 share = lambda m: m.reshape(ROWS, SS, COLS, SS).mean(axis=(1, 3))
+
+WALK = [KINDS.index(k) for k in ("road", "sidewalk", "paving", "paver", "brick")]
 walk = share(np.isin(cls4, WALK)) >= 0.5
 # Walls and railings: nobody steps over these lines
 bar = Image.new("L", (COLS * SS, ROWS * SS), 0)
@@ -248,20 +298,6 @@ yy, xx = np.mgrid[Y0:Y1, X0:X1] + 0.5
 ventura = road & (((xx > 520) & (xx < 575) & (yy > 496)) | ((xx >= 575) | (xx <= 520)) & (yy > 486) & (xx > 130) | (xx <= 130) & (yy > 496))
 walk &= ~ventura
 
-def tower_of(B):
-    """Lift and stair tower: the narrow block between units 07 and 05, facing the courtyard."""
-    us = units[B["id"]]
-    x7, y7 = us["107"]
-    x5 = us[next(k for k in us if k.endswith("05"))][0]
-    right = x5 > x7
-    s = min((s for s in plan["lines"] if len(s) == 12), key=lambda s: Polygon(s).distance(Point(x7, y7)))
-    xs = [q[0] for q in s]
-    ys_ = [q[1] for q in s]
-    xe = max(xs) if right else min(xs)
-    rect = [xe - 5.2, min(ys_) + 0.2, xe, min(ys_) + 9.6] if right else [xe, min(ys_) + 0.2, xe + 5.2, min(ys_) + 9.6]
-    return rect, right
-
-
 # ------------------------------------------------------------------ heights
 court = np.zeros((ROWS, COLS), bool)
 fixed = np.full((ROWS, COLS), np.nan)
@@ -270,10 +306,9 @@ for B in buildings:
     (x0, y0, x1, y1), h = BUILD[b]
     ylow = B["row118"].bounds[1] + 1
     hx0, _, hx1, _ = B["hill"].bounds
-    B["tower"], B["right"] = tower_of(B)
     m = np.zeros_like(walk)
-    m[rx(max(hx0, x0), B["tower"][1] - 2, min(hx1, x1), ylow)] = True
-    m &= walk & ~road & ~stairs
+    m[rx(max(hx0, x0), B["gallery"][1] - 2, min(hx1, x1), ylow)] = True
+    m &= walk & ~road & ~stairs & ~((b == 7) & (xx > 526.9))
     court |= m
     fixed[m] = h
 
@@ -337,9 +372,23 @@ def settle(region, fixed_h, weight, walls_stop=True):
 # Building 7's pool deck lies below its courtyard, with a stair platform between them
 deck = np.zeros_like(walk)
 deck[rx(531, 294, 566, 374)] = True
+platform = np.zeros_like(walk)
+platform[rx(527, 332, 538, 346)] = True
+platform &= walk & ~stairs
 deck &= walk & ~road & ~stairs & ~court
 fixed[deck] = 13.4
-fixed[deck & side & (xx < 538) & (yy > 331) & (yy < 346)] = 17.0
+fixed[platform] = 17.0
+# Landings between the flights of the stairs from Ventura and at the open end of 8, where the plan's
+# lines cut them off from the courtyard. Only the heights use this: routes still stop at the lines.
+for x0, y0, x1, y1, z in (
+    (401, 471, 404, 475, 1.6), (408.6, 461, 412, 476, 3.4), (384, 468, 386, 472, 5.0), (401, 461, 404, 464, 3.0), (404, 440, 412, 452, 6.6),
+    (632, 469, 634, 471, 4.9), (624, 466, 627, 471, 6.0), (632, 463, 634, 468, 7.6), (476, 466, 478, 469, 3.6), (483, 462, 485, 470, 5.0),
+    (593, 342, 596, 345, 12.3), (601, 342, 604, 345, 12.9), (593, 330, 597, 333, 10.9)):
+    m = np.zeros_like(walk)
+    m[rx(x0, y0, x1, y1)] = True
+    m &= walk & ~road & ~stairs
+    fixed[m] = z
+    court &= ~m
 path_h = settle(walk | ventura, fixed, np.where(stairs, 0.02, 1.0))
 walk &= ~np.isnan(path_h)
 paved = walk.copy()  # everything drawn as a path; routes use less of it
@@ -348,6 +397,10 @@ for r in NOT_A_WAY_IN:
 
 # Bare ground: follows the roads and paths, rises to the hill behind, and runs under the buildings
 ground_fix = np.where((road_any | (paved & ~court)), path_h, np.nan)
+# The lawns on Ventura slope evenly; stairs and landings stand above them on their own walls
+lawn = 0.3 + np.clip(482 - yy, 0, 40) * 0.14
+high = ~np.isnan(ground_fix) & ~road_any & (yy > 452) & (ground_fix > lawn)
+ground_fix[high] = lawn[high]
 edge_y = np.arange(ROWS) + Y0
 ground_fix[0, :] = 33
 left = np.interp(edge_y, [150, 260, 340, 420, 500, 546], [24, 9, 4, 0.5, -0.8, -1])
@@ -378,7 +431,7 @@ def approach(b, shape, prefer=None):
     B = next(q for q in buildings if q["id"] == b)
     m = np.zeros_like(walk)
     hx0, _, hx1, _ = B["hill"].bounds
-    m[rx(hx0 + 1, B["tower"][1] - 2, hx1 - 1, B["row118"].bounds[1] + 8)] = True
+    m[rx(hx0 + 1, B["gallery"][1] - 2, hx1 - 1, B["row118"].bounds[1] + 8)] = True
     m &= reach2.reshape(ROWS, FC, COLS, FC).all(axis=(1, 3)) & ~road & ~stairs & (np.abs(np.nan_to_num(path_h, nan=-99) - BUILD[b][1]) < 0.6)
     ys, xs = np.nonzero(m)
     assert len(xs), b
@@ -393,15 +446,16 @@ rect_of = lambda g: [r1(v) for v in g.bounds]
 site_stacks, site_buildings, model_b = [], [], []
 for B in buildings:
     b = B["id"]
-    tower, right = B["tower"], B["right"]
+    tower, right, gal = B["tower"], B["right"], B["gallery"]
     (x0, y0, x1, y1), h = BUILD[b]
-    face = Point(tower[2] + 3 if right else tower[0] - 3, tower[3])
+    # The elevator opens on the passage behind the shaft, reached between it and the galleries
+    gap = Point(tower[2] + 2 if right else tower[0] - 2, (gal[3] + tower[1]) / 2 + 1)
     full = unary_union([B["hill"], *B["low"]])
     site_buildings.append({
         "id": str(b), "address": str(ADDRESS[b]), "rect": rect_of(full),
         "label": [r1((MAIL[b][0] + (18 if right else -18))), r1(MAIL[b][1] + 1)],
-        "stair": [r1(v) for v in tower], "stairAt": approach(b, box(*tower), (face.x, face.y)),
-        "base": h,
+        "stair": [r1(v) for v in tower], "stairAt": approach(b, gap.buffer(0.5), (gap.x, gap.y)),
+        "base": h, "courtFloor": COURT_FLOOR.get(b, 1),
     })
 for gid, ds in sorted(groups.items(), key=lambda kv: (int(kv[0].split("-")[0]), int(kv[0].split("-")[1][-2:]), kv[0])):
     ds.sort(key=lambda d: d["floor"])
@@ -419,7 +473,9 @@ for gid, ds in sorted(groups.items(), key=lambda kv: (int(kv[0].split("-")[0]), 
         "id": gid, "label": " · ".join(map(str, nums)), "building": str(b), "rect": rect_of(cell),
         "floors": max(have), "units": nums, "unitFloors": [d["floor"] for d in ds],
         # Floors with none missing below them; the others may start on another lift button
-        "sure": [set(range(1, d["floor"] + 1)) <= have for d in ds],
+        # In 9 and 12 only the sign for 218-223 of 9 has been seen
+        "sure": [set(range(1, d["floor"] + 1)) <= have if b not in COURT_FLOOR else
+                 b == 9 and d["floor"] == 2 and ds[0]["kind"] == "low" or d["floor"] > 2 and set(range(1, d["floor"] + 1)) <= have for d in ds],
         "at": approach(b, cell), "where": f"{side_name} of the courtyard, {end}",
     })
 
@@ -479,13 +535,28 @@ for e in site["entrances"]:
 (ROOT / "src/data/avalon-site.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 # ------------------------------------------------------------------ pictures for the model
-PAL = {"none": "#8fb47a", "road": "#55595e", "sidewalk": "#d6d3cb", "paving": "#e0d2bd", "paver": "#c4c3bf",
-       "brick": "#d99a86", "planter": "#6f9c5c", "water": "#3fb6d8", "spa": "#8fd8ea", "dogpark": "#c98a78",
-       "garden": "#9cbf82", "wall": "#cfcac0"}
+PAL = {"none": "#86ad6a", "road": "#4b4f55", "sidewalk": "#d9d7d1", "paving": "#e3ddd2", "paver": "#d2d0cb",
+       "brick": "#d8b7a6", "planter": "#7a9f5e", "water": "#3fb6d8", "spa": "#8fd8ea", "dogpark": "#c98a78",
+       "garden": "#8db371", "wall": "#cfcdc7"}
 lut = np.zeros((len(KINDS), 3), np.uint8)
 for i, k in enumerate(KINDS):
     lut[i] = [int(PAL[k][j : j + 2], 16) for j in (1, 3, 5)]
-pic = Image.fromarray(lut[cls4])
+rgb = lut[cls4]
+# The driveway from Ventura up to Villa Terraza is asphalt in the photo, under the plan's pattern
+gy4, gx4 = np.mgrid[0:ROWS * SS, 0:COLS * SS] / SS
+drive = np.isin(cls4, [KINDS.index(k) for k in ("paving", "paver", "brick")]) & (gx4 + X0 > 533) & (gx4 + X0 < 578) & (gy4 + Y0 > 392)
+rgb[drive] = lut[KINDS.index("road")]
+rgb[drive & (cls4 == KINDS.index("brick"))] = [104, 100, 100]
+# Wood and slate tiles round the main pool
+tile = np.isin(cls4, [KINDS.index(k) for k in ("paving", "paver", "brick")]) & (gx4 + X0 > 531.6) & (gx4 + X0 < 566) & (gy4 + Y0 > 294) & (gy4 + Y0 < 374)
+rgb[tile] = np.where(((gx4 // 5 + gy4 // 5) % 2 == 0)[tile][:, None], [205, 176, 143], [132, 134, 138])
+# Red curbs along Ventura and the two driveways
+is_road = (cls4 == KINDS.index("road")) | drive
+walkish = cls4 == KINDS.index("sidewalk")
+curb = binary_dilation(is_road, iterations=2) & ~is_road & (walkish | np.isin(cls4, [0, KINDS.index("garden")]))
+curb &= (gy4 + Y0 > 440) | (gx4 + X0 < 135) & (gy4 + Y0 > 300)
+rgb[curb] = [178, 62, 60]
+pic = Image.fromarray(rgb)
 pd = ImageDraw.Draw(pic)
 # Ventura lane lines
 for y, c, dash in ((506, "#f1f1ec", 1), (512, "#f1f1ec", 1), (519, "#e8c53a", 0), (526, "#f1f1ec", 1), (533, "#f1f1ec", 1)):
@@ -493,8 +564,6 @@ for y, c, dash in ((506, "#f1f1ec", 1), (512, "#f1f1ec", 1), (519, "#e8c53a", 0)
     while x < 770:
         pd.line(to([(x, y), (x + (6 if dash else 8), y)]), fill=c, width=1 + (not dash))
         x += 18 if dash else 8
-for t in tread_lines:
-    pd.line(to(t.coords), fill="#8b877e", width=1)
 font = lambda s: ImageFont.truetype("arialbd.ttf", int(s * SS))
 
 
@@ -513,8 +582,9 @@ for x in (200, 400, 660):
 for x in (235, 420, 650):
     street("VILLA TERRAZA", x, 287.5, 4.5)
 street("DOG PARK", 121, 258, 4)
-pic.save(OUT / "ground.jpg", quality=86)
-atlas = Image.new("RGB", (64 * 10, 96), "#e4e2db")
+street("STOP", 563, 478, 5)
+pic.save(OUT / "ground.jpg", quality=88)
+atlas = Image.new("RGB", (64 * 10, 96), "#f4f4f1")
 ad = ImageDraw.Draw(atlas)
 f = ImageFont.truetype("arialbd.ttf", 92)
 for i in range(10):
@@ -538,8 +608,8 @@ for B in buildings:
     pod = biggest(pod)
     B["pod"] = Polygon(pod.exterior)
     model_b.append({
-        "id": b, "address": ADDRESS[b], "court": h, "podium": ring(B["pod"]), "tower": [r1(v) for v in B["tower"]],
-        "right": B["right"], "mail": MAIL[b],
+        "id": b, "address": ADDRESS[b], "court": h, "podium": ring(B["pod"]), "tower": [r1(v) for v in B["tower"]], "gallery": [r1(v) for v in B["gallery"]],
+        "courtFloor": COURT_FLOOR.get(b, 1), "planters": COURT_PLANTERS.get(b, []), "right": B["right"], "mail": MAIL[b],
         "wings": [{"kind": w["kind"], "floors": w["floors"], "poly": ring(biggest(w["poly"]))} for w in wings_out if w["b"] == b],
         "units": [{"unit": d["unit"], "kind": d["kind"], "floor": d["floor"], "next": d["next"], "poly": ring(d["cell"])}
                   for d in details if d["b"] == b],
@@ -547,16 +617,80 @@ for B in buildings:
     })
 pods = unary_union([B["pod"] for B in buildings])
 
-steps = []
-for fl in flights:
-    ts = fl["treads"]
-    for t in ts:
-        c = t.centroid
-        r, k = int(c.y - Y0), int(c.x - X0)
-        near = path_h[max(0, r - 1) : r + 2, max(0, k - 1) : k + 2]
-        if np.isnan(near).all():
-            continue
-        steps.append([*(round(v, 2) for p in t.coords for v in p), round(float(np.nanmean(near)), 2)])
+
+def height_near(x, y, ref=None):
+    """Path height at a point, or at the nearest path cell within a metre and a half."""
+    best = None
+    for dy in range(-3, 4):
+        for dx in range(-3, 4):
+            r, c = int(y - Y0) + dy, int(x - X0) + dx
+            if not (0 <= r < ROWS and 0 <= c < COLS) or np.isnan(path_h[r, c]):
+                continue
+            if ref is not None and abs(path_h[r, c] - ref) > 1.0:
+                continue
+            d = math.hypot(c + 0.5 + X0 - x, r + 0.5 + Y0 - y)
+            if best is None or d < best[0]:
+                best = (d, float(path_h[r, c]))
+    return best[1] if best else None
+
+
+# Straight flights: treads that follow each other, the same way round
+used, runs_of = set(), []
+info = []
+for t in (t for fl in flights for t in fl["treads"]):
+    (ax, ay), (bx_, by_) = t.coords[0], t.coords[-1]
+    ang = math.atan2(by_ - ay, bx_ - ax) % math.pi
+    info.append((t, ang, t.centroid.x, t.centroid.y, t.length))
+for i in range(len(info)):
+    if i in used:
+        continue
+    group, todo = {i}, [i]
+    while todo:
+        k = todo.pop()
+        _, a0, x0, y0, l0 = info[k]
+        for j, (_, a1, x1, y1, l1) in enumerate(info):
+            if j in group:
+                continue
+            turn = abs((a1 - a0 + math.pi / 2) % math.pi - math.pi / 2)
+            dx, dy = x1 - x0, y1 - y0
+            along = dx * math.cos(a0) + dy * math.sin(a0)
+            off = abs(-dx * math.sin(a0) + dy * math.cos(a0))
+            if turn < 0.15 and abs(along) < 0.9 and off < 1.5:
+                group.add(j)
+                todo.append(j)
+    used |= group
+    if len(group) >= 4:
+        runs_of.append([info[k] for k in group])
+model_flights, inner = [], {}
+for run in runs_of:
+    a0 = run[0][1]
+    nx, ny = -math.sin(a0), math.cos(a0)
+    run.sort(key=lambda q: q[2] * nx + q[3] * ny)
+    (x0, y0), (x1, y1) = run[0][2:4], run[-1][2:4]
+    width = float(np.median([q[4] for q in run]))
+    box_ = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    # The stair behind each elevator, beside unit 118, goes up inside the building
+    own = next((B for B in buildings if abs((x0 + x1) / 2 - (B["tower"][0] + B["tower"][2]) / 2) < 6
+                and -3 < min(y0, y1) - B["tower"][3] < 3 and abs(x0 - x1) < 1), None)
+    if own:
+        inner[own["id"]] = [r1(x0 - width / 2), r1(y0), r1(x0 + width / 2), r1(y1)]
+        continue
+    if any(box(*B["gallery"]).buffer(3).contains(Point((x0 + x1) / 2, (y0 + y1) / 2)) for B in buildings):
+        continue  # shaft outline, not a stair
+    za, zb = height_near(x0 - nx * 1.6, y0 - ny * 1.6), height_near(x1 + nx * 1.6, y1 + ny * 1.6)
+    if za is None or zb is None:
+        za = zb = za if za is not None else zb
+    if za is None:
+        continue
+    if abs(za - zb) < 0.25:
+        continue  # the plan gives no way to tell how far it climbs; its ground stays
+    if za > zb:
+        x0, y0, x1, y1, za, zb = x1, y1, x0, y0, zb, za
+    model_flights.append({"a": [round(x0, 2), round(y0, 2)], "b": [round(x1, 2), round(y1, 2)], "w": round(width, 2),
+                          "z": [round(za, 2), round(zb, 2)], "n": len(run)})
+print("flights", len(model_flights), "inside", sorted(inner))
+for m in model_b:
+    m["stair"] = inner.get(m["id"])
 paths = paved & ~road & ~court
 pod_mask = Image.new("L", (COLS, ROWS), 0)
 ImageDraw.Draw(pod_mask).polygon([(x - X0, y - Y0) for x, y in ring(biggest(pods))], fill=0)
@@ -568,16 +702,77 @@ tc, tr = COLS // T + 1, ROWS // T + 1
 gy = np.clip(np.arange(tr) * T, 0, ROWS - 1)
 gx = np.clip(np.arange(tc) * T, 0, COLS - 1)
 near_path = binary_dilation(paths, iterations=3)
+# Paths with the plan's own outlines, cut along the ground grid so they follow the slope
+taken, parts_ = [], []
+from shapely import STRtree, make_valid
+tops = [(g["k"], Polygon(g["p"]).buffer(0)) for g in plan["ground"]]
+tops += [("sidewalk", box(*q)) for q in ((331.4, 463, 334.4, 477), (405.4, 296, 411.4, 300))]
+cover = unary_union([B["pod"].buffer(-0.15) for B in buildings])
+for k, q in reversed(tops):
+    if k in ("sidewalk", "paving", "paver", "brick") and q.bounds[3] < 520:
+        parts_.append(q.difference(cover) if q.intersects(cover) else q)
+    if k != "none":
+        cover = cover.union(q)
+walkway = unary_union([p_.buffer(0.02) for p_ in parts_])
+walkway = walkway.difference(unary_union([box(533.5, 392, 577, 520)]).intersection(unary_union([Polygon(g["p"]).buffer(0) for g in plan["ground"] if g["k"] in ("paving", "paver", "brick")])))
+for m in model_flights:
+    walkway = walkway.difference(LineString([m["a"], m["b"]]).buffer(m["w"] / 2 + 0.2, cap_style="square"))
+walkway = walkway.buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre").simplify(0.12)
+tiles_out = []
+G = 2
+for poly in getattr(walkway, "geoms", [walkway]):
+    if poly.area < 2:
+        continue
+    bx0, by0, bx1, by1 = poly.bounds
+    from shapely.prepared import prep
+    pp = prep(poly)
+    for gy_ in range(int(by0 // G), int(by1 // G) + 1):
+        for gx_ in range(int(bx0 // G), int(bx1 // G) + 1):
+            cell = box(gx_ * G, gy_ * G, gx_ * G + G, gy_ * G + G)
+            if not pp.intersects(cell):
+                continue
+            whole = pp.contains(cell)
+            piece = cell if whole else poly.intersection(cell)
+            for q in getattr(piece, "geoms", [piece]):
+                if q.geom_type != "Polygon" or q.area < 0.02:
+                    continue
+                c = q.representative_point()
+                ref = height_near(c.x, c.y)
+                if ref is None:
+                    continue
+                pts_ = []
+                for x, y in q.exterior.coords[:-1]:
+                    h_ = height_near(x, y, ref)
+                    pts_.append([round(x, 2), round(y, 2), round(ref if h_ is None else h_, 2)])
+                rim = [] if whole else [i for i in range(len(pts_)) if poly.exterior.distance(
+                    Point((pts_[i][0] + pts_[(i + 1) % len(pts_)][0]) / 2, (pts_[i][1] + pts_[(i + 1) % len(pts_)][1]) / 2)) < 0.02]
+                tiles_out.append([pts_, rim])
+# Hedges along the street side of each building, where there is planting
+hedges = []
+for B in buildings:
+    for w in (B["end"], B["row118"]):
+        hx0, _, hx1, _ = w.bounds
+        x = hx0 + 1
+        while x + 3 < hx1:
+            line = B["pod"].intersection(box(x, w.bounds[1], x + 3, 999))
+            if not line.is_empty:
+                hy = line.bounds[3] + 1.4
+                spot = box(x, hy - 0.2, x + 3, hy + 2.2)
+                r, c = int(hy + 1 - Y0), int(x + 1.5 - X0)
+                clear = not any(LineString([m["a"], m["b"]]).buffer(m["w"] / 2 + 1).intersects(spot) for m in model_flights)
+                if clear and not walkway.intersects(spot) and not road_any[r - 1 : r + 2, c - 1 : c + 2].any():
+                    hedges.append([round(x, 1), round(hy, 1), round(x + 3, 1), round(hy + 1.8, 1), round(float(terrain[r, c]), 2)])
+            x += 3
 low_ground = terrain - np.where(near_path & ~road_any, 0.25, 0.0)
 model = {
     "scale": SCALE, "origin": ORIGIN, "floor": FLOOR, "loft": LOFT, "area": [X0, Y0, X1, Y1],
     "terrain": {"cell": T, "cols": tc, "rows": tr, "z": [[round(float(v), 2) for v in row] for row in low_ground[np.ix_(gy, gx)]]},
-    "paths": [[int(c), int(r), round(float(path_h[r, c]), 2)] for r, c in zip(*np.nonzero(paths))],
-    "stairs": [[int(c), int(r)] for r, c in zip(*np.nonzero(stairs & ~road & ~court))],
-    "steps": steps, "buildings": model_b,
+    "paths": tiles_out, "flights": model_flights, "hedges": hedges, "buildings": model_b, "leasing": LEASING_X,
     "trees": [[x, y, r, round(float(terrain[min(ROWS - 1, int(y - Y0)), int(x - X0)]), 2)] for x, y, r in plan["trees"]],
     "palms": [[x, y, 0] for x, y in plan["palms"]],
-    "planters": [ring(Polygon(g["p"]).buffer(0)) for g in plan["ground"] if g["k"] == "planter" and Polygon(g["p"]).buffer(0).area < 60],
+    "planters": [ring(Polygon(g["p"]).buffer(0)) for g in plan["ground"] if g["k"] == "planter" and Polygon(g["p"]).buffer(0).area < 60
+                 and not any(B["row"].bounds[0] < Polygon(g["p"]).centroid.x < B["row"].bounds[2]
+                             and B["row"].bounds[3] < Polygon(g["p"]).centroid.y < B["row118"].bounds[1] + 1 for B in buildings)],
     "water": [ring(Polygon(g["p"]).buffer(0)) for g in plan["ground"] if g["k"] in ("water", "spa")],
 }
 
@@ -616,5 +811,5 @@ for s in site_buildings:
     x, y = s["stairAt"]
     cd.ellipse([(x - X0) * 2 - 3, (y - Y0) * 2 - 3, (x - X0) * 2 + 3, (y - Y0) * 2 + 3], fill="white")
 ci.save(OUT / "check.png")
-print("stacks", len(site_stacks), "flights", len(flights), "steps", len(steps), "paths", paths.sum(),
+print("stacks", len(site_stacks), "flights", len(flights), "flights", len(model_flights), "path pieces", len(tiles_out),
       "json KB", (ROOT / "src/data/avalon-site.json").stat().st_size // 1024, (OUT / "model.json").stat().st_size // 1024)

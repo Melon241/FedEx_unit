@@ -42,11 +42,13 @@ export type SiteBuilding = {
   address: string;
   rect: Rect;
   label: Pt;
-  /** Elevator and stair tower, and the courtyard spot in front of it */
+  /** Elevator tower, and the courtyard spot by its door */
   stair: Rect;
   stairAt: Pt;
   /** Height of its courtyard in metres */
   base: number;
+  /** Floor number at courtyard level, where it is not 1 (Buildings 9 and 12) */
+  courtFloor?: number;
 };
 export type SiteSolid = {
   id: string;
@@ -115,6 +117,16 @@ export type SiteTarget = {
 /** Floor of the target's i-th unit. */
 export const floorAt = (target: SiteTarget, i: number) => target.unitFloors?.[i] ?? i + 1;
 /** Floor of a unit, or 0 when it is not in the target. */
+/** Floor you walk in on from the courtyard. */
+export const entryFloor = (b: SiteBuilding | undefined) => b?.courtFloor ?? 1;
+
+/** Height in metres of a floor of a building. */
+export const floorHeightAt = (site: Site, b: SiteBuilding | undefined, floor: number) =>
+  (b?.base ?? 0) + (floor - entryFloor(b)) * site.floorHeight;
+
+/** True for units that are not on the floor you walk in on, so need the elevator or stairs. */
+export const needsLift = (target: SiteTarget, floor: number) => floor > 0 && floor !== entryFloor(target.building);
+
 export const floorOfUnit = (target: SiteTarget, unit: number | null) => {
   const i = unit === null ? -1 : target.units.indexOf(unit);
   return i < 0 ? 0 : floorAt(target, i);
@@ -713,12 +725,12 @@ export const planGuide = (
   // Upstairs units: walk to the foot of the stairwell when the building has one
   const spot = (p: Pt) => findRoute(g, entrance.point, [p[0], p[1], p[0], p[1]], g.cell);
   let path = b0
-    ? spot(floor > 1 ? b0.stairAt : (target.at ?? b0.stairAt))
+    ? spot(needsLift(target, floor) ? b0.stairAt : (target.at ?? b0.stairAt))
     : floor > 1 && target.stair
       ? findRoute(g, entrance.point, target.stair, 10)
       : null;
   if (b0 && !path) return null;
-  const toStairs = path !== null && (!b0 || floor > 1);
+  const toStairs = path !== null && (!b0 || needsLift(target, floor));
   // Buildings on the outer ring may face the road: then go to the nearest courtyard spot
   path ??= findRoute(g, entrance.point, target.rect);
   let faces: 'courtyard' | 'back-row' | 'road' = 'courtyard';
@@ -782,7 +794,7 @@ export const planGuide = (
   const units = `${target.units.length > 1 && !floor ? 'Units' : 'Unit'} ${floor ? unit : target.label}`;
   const arriveTitle = b0
     ? toStairs || !target.units.length
-      ? `${name}. The teal tower with the big ${b0.id} (orange in this view) is ${side}.`
+      ? `${name}. The elevator is in the teal tower marked ${b0.id}, ${side}.`
       : `${name}. ${units} ${target.units.length > 1 && !floor ? 'are' : 'is'} ${side}.`
     : faces === 'back-row'
       ? `${name} is in the back row of this block, ${side}. Its doors face the road outside.`
@@ -794,10 +806,10 @@ export const planGuide = (
   steps.push({ kind: 'arrive', title: arriveTitle, from: last, to: last, floor: null });
 
   if (target.units.length) {
-    if (floor > 1) {
+    if (needsLift(target, floor)) {
       const known = target.sure?.[target.units.indexOf(unit!)] ?? true;
       const title = b0
-        ? `Take the elevator or stairs to ${floorWord(floor)}.${known ? '' : ' Floor not confirmed: check the elevator panel.'}`
+        ? `Take the elevator or the stairs next to it to ${floorWord(floor)}.${entryFloor(b0) > 1 ? ` The courtyard should be floor ${entryFloor(b0)}.` : ''}${known ? '' : ' Floor not confirmed: check the elevator panel.'}`
         : toStairs
         ? `Take the stairs up to the ${floorWord(floor)} landing.`
         : `Take the stairs up to ${floorWord(floor)}.`;
@@ -811,7 +823,7 @@ export const planGuide = (
       kind: 'unit',
       title:
         floor > 0
-          ? `Unit ${unit}, ${floorWord(floor)}${target.where ? `: ${target.where}` : ''}. You have arrived.`
+          ? `Unit ${unit}, ${floorWord(floor)}${b0 && floor === entryFloor(b0) && floor > 1 ? ' (courtyard level)' : ''}${target.where ? `: ${target.where}` : ''}. You have arrived.`
           : `Your unit is in this building: ${unitList(target)}.`,
       from: last,
       to: last,

@@ -9,6 +9,7 @@ import {
   buildGrid,
   coordsFromLayout,
   floorOfUnit,
+  needsLift,
   groundHeight,
   isWalkableGround,
   layoutFromCoords,
@@ -99,7 +100,7 @@ test('every unit is reached from the Community Entrance on mapped paths, ending 
       const end = plan.path.at(-1)!;
       assert.ok(Math.abs(groundHeight(site, end) - b.base) < 1, `${b.address} ${unit} ends at courtyard level`);
       assert.ok(plan.lengthMeters < 600, `${b.address} ${unit}: ${plan.lengthMeters} m`);
-      assert.equal(plan.steps.some((x) => x.kind === 'stairs'), floorOfUnit(target, unit) > 1);
+      assert.equal(plan.steps.some((x) => x.kind === 'stairs'), needsLift(target, floorOfUnit(target, unit)));
     }
   }
 });
@@ -119,8 +120,8 @@ test('steps name the building, its tower, the floor and the side of the courtyar
   assert.match(plan.steps[0].title, /^Start at the Community Entrance on Ventura\. Walk \d+ m uphill/);
   assert.ok(plan.steps.some((s) => s.kind === 'walk' && /up the stairs/.test(s.title)));
   const [arrive, up, , unit] = plan.steps.slice(-4);
-  assert.match(arrive.title, /^Building 11 \(20528\)\. The teal tower with the big 11/);
-  assert.equal(up.title, 'Take the elevator or stairs to floor 3.');
+  assert.match(arrive.title, /^Building 11 \(20528\)\. The elevator is in the teal tower marked 11/);
+  assert.equal(up.title, 'Take the elevator or the stairs next to it to floor 3.');
   assert.match(unit.title, /^Unit 312, floor 3: hill side of the courtyard, west end\./);
   const loft = planGuide(site, grid, matchPinTarget(site, '20528 #301')!, 301, 'gate')!;
   assert.match(loft.steps.at(-3)!.title, /Floor not confirmed: check the elevator panel/);
@@ -149,7 +150,7 @@ test('floor view: every upstairs unit gets a way from the tower to the unit, on 
       const floor = s.unitFloors![i];
       const plan = planGuide(site, grid, matchPinTarget(site, `${b.address} #${unit}`)!, unit, 'gate')!;
       const step = plan.steps.find((x) => x.kind === 'floor');
-      if (floor === 1) return assert.equal(step, undefined);
+      if (floor === (b.courtFloor ?? 1)) return assert.equal(step, undefined);
       assert.ok(step?.floorPath, `${b.address} ${unit}`);
       assert.equal(step.floor, floor);
       const [x0, y0, x1, y1] = s.rect;
@@ -171,4 +172,24 @@ test('floor view wording', () => {
   assert.equal(title('20528 #301', 301), 'On floor 3, go toward the east end, past 305 through 302, to 301.');
   assert.match(title('20528 #308', 308), /It is at the back, on the hill side\.$/);
   assert.match(title('20528 #313', 313), /^On floor 3, cross to the Ventura side, then go toward the west end, past /);
+});
+
+test('Buildings 9 and 12: the courtyard is floor 2, so 218 is walked to and 418 needs the elevator', () => {
+  const guide = (pin: string, unit: number) => planGuide(site, grid, matchPinTarget(site, pin)!, unit, 'gate')!;
+  const low = guide('20568 #218', 218);
+  assert.ok(!low.steps.some((s) => s.kind === 'stairs' || s.kind === 'floor'));
+  assert.match(low.steps.at(-1)!.title, /^Unit 218, floor 2 \(courtyard level\)/);
+  const high = guide('20568 #418', 418);
+  assert.match(high.steps.find((s) => s.kind === 'stairs')!.title, /to floor 4\. The courtyard should be floor 2\./);
+  assert.ok(guide('20568 #107', 107).steps.some((s) => s.kind === 'stairs'));
+});
+
+test('elevator towers stand in the courtyard and routes to them end beside them', () => {
+  for (const b of site.buildings!) {
+    const [x0, y0, x1, y1] = b.stair;
+    assert.ok(!isWalkableGround(site, [(x0 + x1) / 2, (y0 + y1) / 2]), `${b.id}: nobody walks through the tower`);
+    const dx = Math.max(x0 - b.stairAt[0], 0, b.stairAt[0] - x1);
+    const dy = Math.max(y0 - b.stairAt[1], 0, b.stairAt[1] - y1);
+    assert.ok(Math.hypot(dx, dy) * site.scale < 2, `${b.id}: ends by the tower`);
+  }
 });

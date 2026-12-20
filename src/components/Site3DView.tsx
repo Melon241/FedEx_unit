@@ -4,15 +4,19 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  entryFloor,
   floorAt,
+  floorHeightAt,
   floorOfUnit,
   groundHeight,
+  needsLift,
   OFF_TRAIL_M,
   trailStatus,
   unitMeshName,
   unitsOnFloor,
   type Pt,
   type Site,
+  type SiteBuilding,
   type SiteGuidePlan,
 } from '../utils/siteRoute';
 
@@ -108,9 +112,10 @@ const meshesOf = (o: THREE.Object3D | undefined) => {
 /** One mesh per material for a whole building, which a phone draws far faster than 70 parts. */
 const joinParts = (part: THREE.Object3D) => {
   const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  part.updateMatrixWorld(true);
   for (const mesh of meshesOf(part)) {
     const material = mesh.material as THREE.Material;
-    const geometry = mesh.geometry.clone();
+    const geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
     if (!(material as THREE.MeshStandardMaterial).map) geometry.deleteAttribute('uv');
     byMaterial.set(material, [...(byMaterial.get(material) ?? []), geometry]);
   }
@@ -150,6 +155,9 @@ const numberPlate = (text: string, width: number, strong: boolean) => {
   plate.renderOrder = strong ? 8 : 7;
   return plate;
 };
+
+/** Which way along the layout's x axis a tower's number faces: down the open courtyard. */
+const towerFront = (b: SiteBuilding) => Math.sign(b.label[0] - (b.stair[0] + b.stair[2]) / 2);
 
 const tube = (points: THREE.Vector3[], radius: number, color: number, opacity: number) => {
   const path = new THREE.CurvePath<THREE.Vector3>();
@@ -350,6 +358,21 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
           gltf.scene.add(joined);
           buildings.set(b.id, { joined, parts });
         }
+        // Hundreds of trees and palms share a few shapes in the file; on screen they are one piece
+        const plants = new THREE.Group();
+        for (const o of [...gltf.scene.children]) if (/^(tree|palm)_/.test(o.name)) plants.add(o);
+        if (plants.children.length) {
+          const green = joinParts(plants);
+          for (const mesh of meshesOf(green)) {
+            // Round, soft tree crowns; everything else in the model stays flat shaded
+            const material = mesh.material as THREE.MeshStandardMaterial;
+            if (!/^Leaves/.test(material.name)) continue;
+            mesh.geometry.computeVertexNormals();
+            mesh.material = material.clone();
+            (mesh.material as THREE.MeshStandardMaterial).flatShading = false;
+          }
+          gltf.scene.add(green);
+        }
         scene.add(gltf.scene);
         setReady(true);
       },
@@ -459,7 +482,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
 
     if (step?.floorPath && step.floor !== null) {
       // Upstairs only the way along that floor shows, over the walkways and railings
-      const y = (plan.target.building?.base ?? 0) + (step.floor - 1) * site.floorHeight + 0.8;
+      const y = floorHeightAt(site, plan.target.building, step.floor) + 0.8;
       const points = step.floorPath.map((p) => toVec(p).setY(y));
       const way = tube(points, 0.4, COLOR_ROUTE, 0.95);
       (way.material as THREE.MeshStandardMaterial).depthTest = false;
@@ -511,7 +534,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
     const H = site.floorHeight;
     const base = target?.building?.base ?? 0;
     // Upstairs units of Avalon are reached by the building's tower, so those steps look at it
-    const viaTower = !!target?.building && !!plan && floorOfUnit(target, plan.unit) > 1;
+    const viaTower = !!target?.building && !!plan && needsLift(target, floorOfUnit(target, plan.unit));
 
     if (plan && target) {
       const cutFloor = step?.floor ?? null;
@@ -520,6 +543,14 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       const highlight = new THREE.MeshStandardMaterial({ color: COLOR_UNIT, emissive: COLOR_UNIT, emissiveIntensity: 0.35, flatShading });
       const tint = new THREE.MeshStandardMaterial({ color: COLOR_STACK, emissive: COLOR_STACK, emissiveIntensity: 0.15, flatShading });
       const ghost = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.18, depthWrite: false, flatShading });
+      // Floor 1 of Buildings 9 and 12 lies below the courtyard: show it through the paving
+      if (target.building && cutFloor !== null && cutFloor < entryFloor(target.building)) {
+        for (const m of [highlight, tint]) {
+          m.depthTest = false;
+          m.transparent = true;
+          m.opacity = 0.85;
+        }
+      }
       w.restore.push(() => [highlight, tint, ghost].forEach((m) => m.dispose()));
       const paint = (o: THREE.Object3D | undefined, material: THREE.Material) => {
         for (const mesh of meshesOf(o)) {
@@ -605,15 +636,9 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         }
       }
       // The stairwell of an upstairs unit glows like the unit, so the way up is easy to spot
-      const stairs = w.byName.get(target.building ? `stair_b${target.building.id}` : `stair_${target.id}`);
-      if (stairs && (floorOfUnit(target, plan.unit) > 1 || (target.building && !target.units.length))) {
-        if (target.building) {
-          // Only the walls glow, so the building number on the tower stays readable
-          for (const mesh of meshesOf(stairs)) {
-            if ((mesh.material as THREE.Material).name === 'StuccoTeal' && step?.kind !== 'unit') paint(mesh, highlight);
-          }
-        } else paint(stairs, highlight);
-      }
+      const stairs = w.byName.get(`stair_${target.id}`);
+      // (Avalon's towers keep their real teal, which is what the driver looks for)
+      if (stairs && !target.building && needsLift(target, floorOfUnit(target, plan.unit))) paint(stairs, highlight);
       if (cutFloor !== null && cutFloor < target.floors) {
         hide(w.byName.get(`roof_${target.id}`));
         hide(w.byName.get(`label_${target.id}`));
@@ -625,8 +650,15 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
       w.marker.position.copy(toVec([(a + c) / 2, (b + d) / 2], 0));
       // Avalon roofs have lofts, and the towers stand above them
       const extra = target.building ? (toTower ? 21 - target.floors * H : cutFloor !== null ? 0 : 3) : 0;
-      w.markerBaseY = base + (cutFloor !== null && !toTower ? markerFloor : target.floors) * H + 3 + extra;
+      const floorsUp = (cutFloor !== null && !toTower ? markerFloor : target.floors) - entryFloor(target.building) + 1;
+      w.markerBaseY = base + floorsUp * H + 3 + extra;
       w.marker.visible = step?.kind !== 'floor';
+      w.marker.scale.setScalar(toTower && step ? 0.35 : 1);
+      if (toTower && step) {
+        // Seen from the courtyard: just in front of the tower, above its number
+        w.marker.position.x += towerFront(target.building!) * 2;
+        w.markerBaseY = base + 7.2;
+      }
     }
 
     // Camera framing for this step
@@ -642,7 +674,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         frame = fitFrame(w.camera, [...pts, centre, ...extra], new THREE.Vector3(0, -1.1, site.buildings ? -0.5 : -0.8), site.buildings ? 14 : 8);
       } else if (step.floorPath && step.floor !== null) {
         // Nearly straight down on the tower, the unit and the way between them
-        const y = base + step.floor * H;
+        const y = floorHeightAt(site, target.building, step.floor) + H;
         const corners: Pt[] = [...step.floorPath, [a, b], [c, d]];
         frame = fitFrame(w.camera, corners.map((p) => toVec(p).setY(y)), new THREE.Vector3(0, -1.1, -0.3), 5);
       } else if (step.kind === 'walk') {
@@ -652,13 +684,24 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         const dir = to.clone().sub(from).setY(0).normalize();
         frame = fitFrame(w.camera, [from, to], dir.clone().setY(-1.0), 6);
       } else {
-        const floor = step.floor ?? 1;
+        const floor = step.floor ?? entryFloor(target.building);
         // The stairs step looks at the stairwell when the building has one
         const st =
           step.kind === 'stairs' || (step.kind === 'arrive' && (viaTower || (target.building && !target.units.length)))
             ? (target.building?.stair ?? target.stair)
             : undefined;
-        const focus = (st ? toVec([(st[0] + st[2]) / 2, (st[1] + st[3]) / 2], 0) : centre.clone()).setY(base + (floor - 0.5) * H);
+        const focus = (st ? toVec([(st[0] + st[2]) / 2, (st[1] + st[3]) / 2], 0) : centre.clone()).setY(floorHeightAt(site, target.building, floor) + H / 2);
+        if (st && target.building) {
+          // Standing in the courtyard facing the tower and its number, as the driver will see it
+          const at = focus.clone().setY(base + 4.6);
+          w.tween = {
+            from: { pos: w.camera.position.clone(), target: w.controls.target.clone() },
+            to: { target: at, pos: at.clone().add(new THREE.Vector3(towerFront(target.building) * 14, 3.2, 0)) },
+            start: performance.now(),
+            ms: 1100,
+          };
+          return;
+        }
         const end = pts[pts.length - 1];
         const away = end.clone().sub(centre).setY(0);
         // Avalon is always seen from the Ventura side, so roof numbers read the right way up
