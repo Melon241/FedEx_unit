@@ -112,7 +112,7 @@ The **Target** banner appears.
 - From the front gate you walk **through the Rec Room**: it's the way in, an open roof on posts.
 - Routes stay in the courtyard inside the ring of buildings, never on the road around the complex. A few units, such as the back row of the North block, have their doors on the road side. The guide takes you to the courtyard side and says so.
 - The walk is **one step: Follow the blue trail**. Your blue dot moves with you. Under the view, a box says how far is left and what to do next ("On the trail · about 85 m to go. Bear left and walk 19 m west."). If you stray more than about 12 m from the trail, the box turns red, the phone buzzes, and a red dashed line points back to the trail. Press **Next** when you reach the building. Then come the stairs and the unit.
-- Two-storey buildings have an **open stairwell at their east end** (the right side on the map). For a floor 2 unit, the trail ends at the foot of those stairs, and the stairs glow orange in the 3D view.
+- Two-storey buildings **share their stairs in pairs**, in an open gap between them (47 · 48 with 45 · 46, for example). For a floor 2 unit, the trail ends at that gap, and the stairs glow orange in the 3D view. The stairs of 13 to 16 and 89 to 96 face the street, so there the trail ends at the building.
 - Drag the 3D view to look around at any step.
 
 **Avalon Woodland Hills** works the same way, with these differences:

@@ -2,8 +2,8 @@
  * Walking routes inside a mapped complex, from its layout in src/data (burbank-site.json,
  * avalon-site.json).
  * Layout points are pixels on the top-down site render: x to the east, y to the south.
- * The route ends at the edge of the target building. Two-storey buildings have an open stairwell
- * at their east end (`stair`), so routes to a floor 2 unit end at the stairs; doors are not known.
+ * The route ends at the edge of the target building. Two-storey buildings share an open stairwell
+ * in pairs (`stair`), so routes to a floor 2 unit end at the stairs; doors are not known.
  * Routes stay in the courtyard inside the outer ring of buildings (`interior`): outside that ring
  * is the road around the complex. The Rec Room is walked through, from the front gate.
  *
@@ -25,8 +25,13 @@ export type SiteStack = {
   floors: number;
   /** units[i] is on floor i + 1 (the lower number is floor 1) */
   units: number[];
-  /** Open stairwell inside the building's east end, where it has one */
+  /** Opening with the stairs, where the building has one */
   stair?: Rect;
+  /** Id of the stack the stairs are named after in the 3D model, and the building sharing them */
+  stairOf?: string;
+  stairWith?: string;
+  /** Group of joined buildings in the 3D model (detail_<cluster>) */
+  cluster?: string;
   /** Floor of each unit, where that is not simply 1, 2, 3 */
   unitFloors?: number[];
   /** False where the plan leaves a gap below a unit, so its elevator button is not certain */
@@ -107,6 +112,9 @@ export type SiteTarget = {
   unit: number | null;
   /** The building's stairwell, where it has one */
   stair?: Rect;
+  stairOf?: string;
+  stairWith?: string;
+  cluster?: string;
   unitFloors?: number[];
   sure?: boolean[];
   at?: Pt;
@@ -224,7 +232,8 @@ export const matchPinTarget = (site: Site, pin: string | PinText): SiteTarget | 
     floors: stack.floors,
     units: stack.units,
     unit: numbers.length === 1 ? numbers[0] : null,
-    ...(stack.stair ? { stair: stack.stair } : {}),
+    cluster: stack.cluster,
+    ...(stack.stair ? { stair: stack.stair, stairOf: stack.stairOf, stairWith: stack.stairWith } : {}),
   };
 };
 
@@ -801,7 +810,7 @@ export const planGuide = (
       : faces === 'road'
         ? `${name} is ${side}, past the courtyard. Its doors face the road outside.`
         : toStairs
-          ? `${name} is ${side}. Its stairs are in the open end on the east side.`
+          ? `${name} is ${side}. Its stairs are in the opening${target.stairWith ? ` it shares with ${target.stairWith}` : ''}.`
           : `${name} is ${side}.`;
   steps.push({ kind: 'arrive', title: arriveTitle, from: last, to: last, floor: null });
 

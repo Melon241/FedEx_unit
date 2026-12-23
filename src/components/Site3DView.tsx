@@ -350,17 +350,18 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
           glass.depthWrite = false;
           roof.material = glass;
         }
-        for (const b of site.buildings ?? []) {
-          const parts = byName.get(`detail_${b.id}`);
+        const groups = site.buildings?.map((b) => b.id) ?? [...new Set(site.stacks.flatMap((s) => s.cluster ?? []))];
+        for (const id of groups) {
+          const parts = byName.get(`detail_${id}`);
           if (!parts) continue;
           const joined = joinParts(parts);
           parts.visible = false;
           gltf.scene.add(joined);
-          buildings.set(b.id, { joined, parts });
+          buildings.set(id, { joined, parts });
         }
         // Hundreds of trees and palms share a few shapes in the file; on screen they are one piece
         const plants = new THREE.Group();
-        for (const o of [...gltf.scene.children]) if (/^(tree|palm)_/.test(o.name)) plants.add(o);
+        for (const o of [...gltf.scene.children]) if (/^(tree|palm|car)_/.test(o.name)) plants.add(o);
         if (plants.children.length) {
           const green = joinParts(plants);
           for (const mesh of meshesOf(green)) {
@@ -538,8 +539,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
 
     if (plan && target) {
       const cutFloor = step?.floor ?? null;
-      // The Avalon model has no normals (it is much smaller without them), so it is flat shaded
-      const flatShading = !!target.building;
+      // The models have no normals (they are much smaller without them), so they are flat shaded
+      const flatShading = true;
       const highlight = new THREE.MeshStandardMaterial({ color: COLOR_UNIT, emissive: COLOR_UNIT, emissiveIntensity: 0.35, flatShading });
       const tint = new THREE.MeshStandardMaterial({ color: COLOR_STACK, emissive: COLOR_STACK, emissiveIntensity: 0.15, flatShading });
       const ghost = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.18, depthWrite: false, flatShading });
@@ -569,7 +570,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         });
       };
       // The destination building shows in parts, the others in one piece
-      const own = target.building ? w.buildings.get(target.building.id) : undefined;
+      const group = target.building?.id ?? target.cluster;
+      const own = group ? w.buildings.get(group) : undefined;
       if (own) {
         own.joined.visible = false;
         own.parts.visible = true;
@@ -636,7 +638,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         }
       }
       // The stairwell of an upstairs unit glows like the unit, so the way up is easy to spot
-      const stairs = w.byName.get(`stair_${target.id}`);
+      const stairs = w.byName.get(`stair_${target.stairOf ?? target.id}`);
       // (Avalon's towers keep their real teal, which is what the driver looks for)
       if (stairs && !target.building && needsLift(target, floorOfUnit(target, plan.unit))) paint(stairs, highlight);
       if (cutFloor !== null && cutFloor < target.floors) {
@@ -708,7 +710,8 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
         if (away.lengthSq() < 0.01 || target.building) away.set(0, 0, 1);
         away.normalize();
         // Avalon's courtyards are narrow, so look in from higher up, over the opposite row
-        const [back, above] = target.building ? [24, 38] : [34, 20];
+        // Burbank's stairs are in narrow openings, so look steeply down into them
+        const [back, above] = target.building ? [24, 38] : st ? [13, 25] : [34, 20];
         frame = { target: focus, pos: focus.clone().addScaledVector(away, back).setY(focus.y + above) };
       }
     } else {
