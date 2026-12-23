@@ -15,9 +15,9 @@ Where things come from
   OpenStreetMap (LA County survey). They match to well under a metre.
 - Courtyard heights: county roof heights less the storeys. Road heights are estimated from the same
   data and the street photos, so slopes are right in shape but only good to a metre or two.
-- Elevators: the plan draws the shaft in Buildings 9 and 12, between the courtyard and unit 07. The
-  photos of 9 and 10 show the teal tower standing exactly there, with open galleries on its hill
-  side. The other buildings have the same outline, so their tower is put in the same place.
+- Elevators: the boxes the plan marks "M". Seen from straight above, all 12 buildings have a small
+  tower with a dark pyramid roof there; the courtyard photos of 9 and 10 show it is the teal tower
+  with the building number.
 - Courtyard level of Buildings 9 and 12: the signs in the photo of 9 send you to 218-223 from the
   courtyard, and its upper bridges are where floors 4 and 5 would be, so that courtyard is floor 2.
   12 has the same units and is taken to be the same.
@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+import shapely
 from PIL import Image, ImageDraw, ImageFont
 from scipy.interpolate import RBFInterpolator
 from scipy.ndimage import binary_dilation, label
@@ -66,7 +67,8 @@ BUILD = {
 }
 # Floor number at courtyard level, where it is not 1
 COURT_FLOOR = {9: 2, 12: 2}
-MAIL = {1: (622, 433), 2: (487, 431), 3: (323, 431), 4: (228, 431), 5: (228, 340), 6: (323, 341),
+# Boxes marked "M" on the plan: the elevator towers
+LIFT = {1: (622, 433), 2: (487, 431), 3: (323, 431), 4: (228, 431), 5: (228, 340), 6: (323, 341),
         7: (488, 342), 8: (637, 342), 9: (652, 243), 10: (557, 242), 11: (388, 242), 12: (291, 241)}
 
 # ------------------------------------------------------------------ unit positions
@@ -210,10 +212,8 @@ for link in ((331.4, 463, 334.4, 477), (405.4, 296, 411.4, 300)):
     dr.rectangle([to([link[:2]])[0], to([link[2:]])[0]], fill=KINDS.index("sidewalk"))
 for w in walls:
     dr.polygon(to(w.exterior.coords), fill=KINDS.index("wall"))
-for mx, my in MAIL.values():
-    dr.rectangle([((mx - 1.8 - X0) * SS, (my - 2.6 - Y0) * SS), ((mx + 1.8 - X0) * SS, (my + 2.6 - Y0) * SS)], fill=KINDS.index("wall"))
 def tower_of(B):
-    """The open galleries beside unit 07, and the elevator shaft on their Ventura side."""
+    """The open galleries beside unit 07, and the elevator tower in the courtyard in front of them."""
     us = units[B["id"]]
     x7, y7 = us["107"]
     x5 = us[next(k for k in us if k.endswith("05"))][0]
@@ -223,7 +223,9 @@ def tower_of(B):
     y0 = min(q[1] for q in s)
     xe = max(xs) if right else min(xs)
     gallery = [xe - 5.2, y0 + 0.2, xe, y0 + 9.4] if right else [xe, y0 + 0.2, xe + 5.2, y0 + 9.4]
-    shaft = [xe - 2.7, y0 + 11.9, xe, y0 + 19.9] if right else [xe, y0 + 11.9, xe + 2.7, y0 + 19.9]
+    # Against the Ventura row, about 2.8 by 3.6 m, as measured on the pictures from above
+    mx, low_y = LIFT[B["id"]][0], B["row118"].bounds[1]
+    shaft = [mx - 2.7, low_y - 7.0, mx + 2.7, low_y - 0.1]
     return gallery, shaft, right
 
 
@@ -248,6 +250,9 @@ for B in buildings:
         lo, hi = B["row"].bounds[0] + 2, B["row"].bounds[2] - 2
         spots = [(x0, x1)] + [(c - 2.6, c + 2.6) for c in ((x0 - 9), (x1 + 9)) if lo < c - 2.6 and c + 2.6 < hi]
         COURT_PLANTERS[b] = [[a, y0, c, y1] for a, c in spots for y0, y1 in ys if not (b == 2 and y0 > 430 and c > 515)]
+for b, d in ((9, -1), (10, 1)):  # and one in front of the tower in both courtyard photos
+    x, y = LIFT[b][0] + d * 5.2, next(B["tower"][1] for B in buildings if B["id"] == b)
+    COURT_PLANTERS[b].append([x - 1.4, y - 2.5, x + 1.4, y + 2.0])
 for rect in [B["tower"] for B in buildings] + [q for qs in COURT_PLANTERS.values() for q in qs]:
     dr.rectangle([to([rect[:2]])[0], to([rect[2:]])[0]], fill=KINDS.index("wall"))
 cls4 = np.asarray(big)
@@ -436,8 +441,9 @@ def approach(b, shape, prefer=None):
     ys, xs = np.nonzero(m)
     assert len(xs), b
     c = Point(prefer) if prefer else shape.centroid
-    best = min(zip(xs + X0 + 0.5, ys + Y0 + 0.5),
-               key=lambda p: max(2.0, shape.distance(Point(p))) * 4 + 0.25 * c.distance(Point(p)))
+    px, py = xs + X0 + 0.5, ys + Y0 + 0.5
+    k = np.argmin(np.maximum(2.0, shapely.distance(shape, shapely.points(px, py))) * 4 + 0.25 * np.hypot(px - c.x, py - c.y))
+    best = px[k], py[k]
     return [round(float(v), 1) for v in best]
 
 
@@ -448,12 +454,12 @@ for B in buildings:
     b = B["id"]
     tower, right, gal = B["tower"], B["right"], B["gallery"]
     (x0, y0, x1, y1), h = BUILD[b]
-    # The elevator opens on the passage behind the shaft, reached between it and the galleries
-    gap = Point(tower[2] + 2 if right else tower[0] - 2, (gal[3] + tower[1]) / 2 + 1)
+    # Beside the tower, on the side of the galleries
+    gap = Point(LIFT[b][0] + (-3.6 if right else 3.6), tower[1] - 1.4)
     full = unary_union([B["hill"], *B["low"]])
     site_buildings.append({
         "id": str(b), "address": str(ADDRESS[b]), "rect": rect_of(full),
-        "label": [r1((MAIL[b][0] + (18 if right else -18))), r1(MAIL[b][1] + 1)],
+        "label": [r1((LIFT[b][0] + (18 if right else -18))), r1(LIFT[b][1] + 1)],
         "stair": [r1(v) for v in tower], "stairAt": approach(b, gap.buffer(0.5), (gap.x, gap.y)),
         "base": h, "courtFloor": COURT_FLOOR.get(b, 1),
     })
@@ -583,6 +589,10 @@ for x in (235, 420, 650):
     street("VILLA TERRAZA", x, 287.5, 4.5)
 street("DOG PARK", 121, 258, 4)
 street("STOP", 563, 478, 5)
+for x in (194, 350, 486, 602):  # crosswalks over Villa Terraza, from the pictures from above
+    for y in range(281, 296):
+        if road[y - Y0, x - X0]:
+            pd.line(to([(x - 1.2, y), (x + 1.2, y)]), fill="#d9d9d4", width=2)
 pic.save(OUT / "ground.jpg", quality=88)
 atlas = Image.new("RGB", (64 * 10, 96), "#f4f4f1")
 ad = ImageDraw.Draw(atlas)
@@ -609,7 +619,7 @@ for B in buildings:
     B["pod"] = Polygon(pod.exterior)
     model_b.append({
         "id": b, "address": ADDRESS[b], "court": h, "podium": ring(B["pod"]), "tower": [r1(v) for v in B["tower"]], "gallery": [r1(v) for v in B["gallery"]],
-        "courtFloor": COURT_FLOOR.get(b, 1), "planters": COURT_PLANTERS.get(b, []), "right": B["right"], "mail": MAIL[b],
+        "courtFloor": COURT_FLOOR.get(b, 1), "planters": COURT_PLANTERS.get(b, []), "right": B["right"],
         "wings": [{"kind": w["kind"], "floors": w["floors"], "poly": ring(biggest(w["poly"]))} for w in wings_out if w["b"] == b],
         "units": [{"unit": d["unit"], "kind": d["kind"], "floor": d["floor"], "next": d["next"], "poly": ring(d["cell"])}
                   for d in details if d["b"] == b],
@@ -670,8 +680,8 @@ for run in runs_of:
     width = float(np.median([q[4] for q in run]))
     box_ = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
     # The stair behind each elevator, beside unit 118, goes up inside the building
-    own = next((B for B in buildings if abs((x0 + x1) / 2 - (B["tower"][0] + B["tower"][2]) / 2) < 6
-                and -3 < min(y0, y1) - B["tower"][3] < 3 and abs(x0 - x1) < 1), None)
+    own = next((B for B in buildings if abs((x0 + x1) / 2 - (B["gallery"][0] + B["gallery"][2]) / 2) < 4
+                and -3 < min(y0, y1) - B["tower"][3] < 5 and abs(x0 - x1) < 1), None)
     if own:
         inner[own["id"]] = [r1(x0 - width / 2), r1(y0), r1(x0 + width / 2), r1(y1)]
         continue

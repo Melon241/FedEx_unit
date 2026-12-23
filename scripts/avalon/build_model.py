@@ -10,7 +10,7 @@ Objects the app looks for
     unit_<building>_<unit>        one unit (unit_5_312)
     roof_<stack id>, label_<stack id>
     stair_b<building>             the elevator tower, the open galleries beside it and the stair
-    shell_<building>              garage level under the end row, bridges and the mailbox
+    shell_<building>              garage level under the end row, and bridges
 Blender is Z-up; the glTF exporter turns that into Y-up. x runs along the plan's right, z down the
 plan (towards Ventura Blvd), both in metres from the layout origin.
 """
@@ -88,13 +88,18 @@ M = {
     "frame": mat("Frame", "#ffffff", 0.6),
     "rail": mat("Railing", "#5d666d", 0.5),
     "roof": mat("Roof", "#f4f4f1", 0.95),
-    "tile": mat("RoofGrey", "#75726f", 0.9),
+    "tile": mat("RoofGrey", "#6f6469", 0.9),
+    "metal": mat("RoofUnits", "#9a9d9f", 0.7),
+    "road": mat("Road", "#4b4f55", 0.95),
+    "hill": mat("Hill", "#86ad6a", 0.95),
     "concrete": mat("Concrete", "#c9c7c1"),
     "tread": mat("Tread", "#bdbab3"),
     "planter": mat("Planter", "#5f6268"),
     "gravel": mat("Gravel", "#d8c5a4"),
     "leaf": mat("Leaves", "#5c9148"),
     "leaf2": mat("LeavesDark", "#43753f"),
+    "conifer": mat("LeavesConifer", "#3a5f3c"),
+    "autumn": mat("LeavesAutumn", "#c08a3a"),
     "hedge": mat("Hedge", "#4c7a3c"),
     "agave": mat("Agave", "#7fa05a"),
     "palm": mat("PalmLeaves", "#6f9f48"),
@@ -259,6 +264,43 @@ def ground_z(x, y):
     """Bare ground height at a point in metres."""
     return tz(round((x / S + OX - AX0) / t["cell"]), round((OY - y / S - AY0) / t["cell"]))
 
+
+# The slope behind the site and the ground round it, so the model does not end in mid air. The hill,
+# and its terrace paths follow the aerial pictures; heights there are by eye.
+hl = Mesh()
+STEP = 12
+
+
+def far_z(x, y):
+    """Height beyond the plan: like its edge, with the hill climbing behind it."""
+    ex, ey = min(max(x, AX0), AX1 - 1), min(max(y, AY0), AY1 - 1)
+    z = tz(round((ex - AX0) / t["cell"]), round((ey - AY0) / t["cell"]))
+    up = max(0.0, AY0 - y)
+    side = max(0.0, AX0 - x, x - AX1)
+    z += up * 0.27 * (1 - 0.35 * min(1, abs(x - 460) / 420)) + 2.2 * math.sin(x / 47) * min(1, up / 40)
+    return z - min(4.0, side * 0.03) - max(0.0, y - AY1) * 0.01
+
+
+for yi in range(-14, 38):
+    for xi in range(-14, 78):
+        x, y = AX0 + xi * STEP, AY0 + yi * STEP
+        x2, y2 = x + STEP, y + STEP
+        if x >= AX0 and x2 <= AX1 + STEP - 1 and y >= AY0 and y2 <= AY1 + STEP - 1:
+            continue
+        x2, y2 = (min(x2, AX0) if x < AX0 else x2), (min(y2, AY0) if y < AY0 else y2)
+        x, y = (max(x, AX1) if x < AX1 < x2 and AY0 <= y < AY1 else x), (max(y, AY1) if y < AY1 < y2 and AX0 <= x < AX1 else y)
+        street = 500 < y < 640
+        hl.face([(X(x), Y(y2), far_z(x, y2)), (X(x2), Y(y2), far_z(x2, y2)), (X(x2), Y(y), far_z(x2, y)), (X(x), Y(y), far_z(x, y))],
+                "road" if street and y > 540 else "hill")
+for level in (105, 55):  # the two paths along the slope, and one between them
+    for x in range(250, 690, 10):
+        a, b = level + 5 * math.sin(x / 38), level + 5 * math.sin((x + 10) / 38)
+        hl.face([(X(x), Y(a + 2.4), far_z(x, a + 2.4) + 0.25), (X(x + 10), Y(b + 2.4), far_z(x + 10, b + 2.4) + 0.25),
+                 (X(x + 10), Y(b), far_z(x + 10, b) + 0.25), (X(x), Y(a), far_z(x, a) + 0.25)], "gravel")
+for y in range(55, 105, 5):
+    hl.face([(X(480), Y(y + 5), far_z(480, y + 5) + 0.25), (X(482.4), Y(y + 5), far_z(482, y + 5) + 0.25),
+             (X(482.4), Y(y), far_z(482, y) + 0.25), (X(480), Y(y), far_z(480, y) + 0.25)], "gravel")
+hl.finish("ground_hill")
 
 p = Mesh()
 for pts, rim in md["paths"]:
@@ -431,6 +473,31 @@ for k in range(8):
     a, c = k * math.pi / 4, (k + 1) * math.pi / 4
     w.face([(ux_ + 1.5 * math.cos(a), uy_ + 1.5 * math.sin(a), DECK + 2.2), (ux_ + 1.5 * math.cos(c), uy_ + 1.5 * math.sin(c), DECK + 2.2), (ux_, uy_, DECK + 2.75)], "cushion")
 w.box(ux_ - 0.04, uy_ - 0.04, ux_ + 0.04, uy_ + 0.04, DECK, DECK + 2.3, "rail")
+# East pool: the pavilion with the dark hip roof and the white building beside it, seen from above
+
+
+def hip(mesh, x0, y0, x1, y1, z, rise, flat=0.0, material="tile"):
+    """Four-sided roof over plan corners; flat keeps that share of it level at the top."""
+    cx, cy, k = (x0 + x1) / 2, (y0 + y1) / 2, max(flat, 0.02)
+    lo = [(X(x0), Y(y1)), (X(x1), Y(y1)), (X(x1), Y(y0)), (X(x0), Y(y0))]
+    hi = [(X(cx + (x - cx) * k), Y(cy + (y - cy) * k)) for x, y in ((x0, y1), (x1, y1), (x1, y0), (x0, y0))]
+    for i in range(4):
+        j = (i + 1) % 4
+        mesh.face([(*lo[i], z), (*lo[j], z), (*hi[j], z + rise), (*hi[i], z + rise)], material)
+    mesh.face([(*q, z + rise) for q in hi], material)
+    mesh.face([(*q, z) for q in reversed(lo)], "white")
+
+
+pz = ground_z(X(183), Y(258))
+for px in (178.5, 187):
+    for py in (251, 265):
+        slab(w, px - 0.4, py - 0.4, px + 0.4, py + 0.4, pz - 1, pz + 2.7, "white")
+hip(w, 177, 249.5, 188.5, 266.5, pz + 2.7, 1.7)
+hz = ground_z(X(162), Y(252))
+slab(w, 152, 243.5, 173, 261.5, hz - 2.5, hz + 3.4, "white")
+slab(w, 153, 244.5, 172, 260.5, hz + 3.4, hz + 3.45, "roof")
+for k in range(4):
+    slab(w, 156 + k * 3.6, 248, 158.4 + k * 3.6, 256, hz + 3.4, hz + 4.5, "metal")
 # The east driveway's fence and posts, from the photo at 20458 Ventura
 fence(w, [(90, 440), (106.3, 448.1)], ground_z(X(102), Y(446)), 1.7)
 fence(w, [(121.4, 456.1), (136, 462)], ground_z(X(124), Y(457)), 1.7)
@@ -491,6 +558,22 @@ def palm_shape(name, h, size, fronds, r, droop):
     return m.finish(name)
 
 
+def conifer_shape():
+    """Tall dark conifer, one metre in radius and five high, scaled when placed."""
+    m = Mesh()
+    trunk(m, 0, 0, -0.3, 0.6, 0.12)
+    n = 9
+    rings = [(0.45, 0.5), (1.0, 0.9), (0.62, 1.9), (0.8, 2.1), (0.42, 3.2), (0.52, 3.4), (0.0, 5.0)]
+    for i, ((r0, z0), (r1, z1)) in enumerate(zip(rings, rings[1:])):
+        for k in range(n):
+            a, c = k * 2 * math.pi / n, (k + 1) * 2 * math.pi / n
+            j = lambda ang, r, q: (r * (1 + 0.14 * math.sin(ang * 3 + q)) * math.cos(ang), r * (1 + 0.14 * math.sin(ang * 3 + q)) * math.sin(ang))
+            q = [(*j(a, r0, i), z0), (*j(c, r0, i), z0), (*j(c, r1, i + 1), z1), (*j(a, r1, i + 1), z1)]
+            m.face(q[:3] if r1 == 0 else q, "conifer")
+    return m.finish("conifer_shape")
+
+
+CONIFER = conifer_shape()
 TREES = [tree_shape(i) for i in range(3)]
 TALL = [palm_shape("palm_tall_a", 13.5, 2.1, 9, 0.24, 0.6), palm_shape("palm_tall_b", 11.5, 2.0, 9, 0.22, 0.6)]
 SHORT = palm_shape("palm_short", 3.8, 1.5, 8, 0.15, 0.5)
@@ -505,13 +588,26 @@ def place(shape, name, x, y, z, k=1.0, kz=None, turn=0.0):
 
 for i, (x, y, r, z) in enumerate(md["trees"]):
     rad = r * S * 0.85
+    if 372 < y < 392 and x < 520 and i % 2:  # the row of tall conifers between the two front streets of buildings
+        place(CONIFER, f"tree_{i}", X(x), Y(y), z, 2.6 + i % 3 * 0.35, 2.9 + i % 4 * 0.22, i * 1.7)
+        continue
     place(TREES[i % 3], f"tree_{i}", X(x), Y(y), z, rad, max(rad, 2.6), i * 1.7)
+# Woods round the edge of the site and scattered trees on the hill, as in the aerial pictures
+spots = [(x, y, 3.4) for x in range(-60, 16, 13) for y in range(215, 500, 17)] + [(x, y, 3.2) for x in range(778, 830, 13) for y in range(170, 490, 16)]
+spots += [(x, y, 3.0) for x in range(-60, 170, 19) for y in range(60, 205, 21)] + [(235 + k * 97 % 440, 20 + k * 53 % 100, 2.4) for k in range(16)]
+for i, (x, y, rad) in enumerate(spots):
+    x, y = x + (i * 37 % 11) - 5, y + (i * 53 % 13) - 6
+    if 85 < x < 125 and y > 255:
+        continue  # the east driveway
+    z = far_z(x, y)
+    k = rad * (0.85 + (i * 29 % 10) / 30)
+    place(CONIFER if i % 7 == 3 else TREES[i % 3], f"tree_edge_{i}", X(x), Y(y), z, k * (0.7 if i % 7 == 3 else 1), k * (0.75 if i % 7 == 3 else 1.1), i * 1.3)
 for i, (x, y, z) in enumerate(md["palms"]):
     in_court = any(inside((x, y), pod) for pod in pods)
     place(SHORT if in_court else TALL[i % 2], f"palm_{i}", X(x), Y(y), z, 0.95 + (i * 37 % 10) / 70, turn=i * 1.3)
 for i, y in enumerate((446, 474)):  # the two date palms in front of the AVALON wall
     place(DATE, f"palm_gate_{i}", X(535.8), Y(y), ground_z(X(535.8), Y(y)), 1.0, turn=i)
-for o in (*TREES, *TALL, SHORT, DATE):
+for o in (*TREES, *TALL, SHORT, DATE, CONIFER):
     bpy.data.objects.remove(o)
 
 
@@ -550,7 +646,10 @@ def words(mesh, text, origin, ux, size, material, depth=0.05):
 # ---------------------------------------------------------------- buildings
 BACK = 1.35 / S  # how far the covered walkways go in under the floor above, plan points
 TERRACE = 2.2  # depth of the street terraces in front of the top floors, plan points
-END_BAYS = ("white", "bay", "bay", "grey", "white")  # 317 to 313, street side, as photographed on 3 and 11
+STREET_STEP, COURT_STEP, STEP_DOWN = 4.4, 2.6, 1.3  # lower strips of roof along both sides of the long rows
+# Rows 13-17 seen from the street, as shares of their length: end, bay, gap, teal bay, middle, and mirrored
+END_PARTS = [(0.0, 0.085, "end"), (0.085, 0.205, "white"), (0.205, 0.29, "gap"), (0.29, 0.435, "bay"), (0.435, 0.565, "gap"),
+             (0.565, 0.71, "bay"), (0.71, 0.795, "gap"), (0.795, 0.915, "white"), (0.915, 1.0, "end")]
 
 
 def clip(ring, axis, value, keep):
@@ -667,7 +766,14 @@ def top_body(ring, side, edge):
     return clip(clip(ring, 1, edge - side * BACK, -side), 1, far + side * TERRACE, side)
 
 
-def row_unit(m, ring, others, lev, levels, top, court, side, edge, i):
+def high_roof(ring, side, edge):
+    """The raised middle of a long row's roof; the strips on both sides of it are lower."""
+    body = top_body(ring, side, edge)
+    far = (min if side > 0 else max)(q[1] for q in ring)
+    return clip(clip(body, 1, edge - side * (BACK + COURT_STEP), -side), 1, far + side * (TERRACE + STREET_STEP), side)
+
+
+def row_unit(m, ring, others, lev, levels, top, court, side, edge, i, last=False):
     """Rows 01-05 and 18-23, from the courtyard photos: a covered walk behind columns at courtyard
     level, plain white walls with windows above it, then open galleries with bar railings.
     side is the way to the courtyard (+1 down the plan), edge the courtyard wall of the whole row."""
@@ -700,13 +806,15 @@ def row_unit(m, ring, others, lev, levels, top, court, side, edge, i):
             body = top_body(ring, side, edge)
             zb = za + F + (LOFT if top else 0)
             back_y = Y((min if side > 0 else max)(q[1] for q in body))
-            m.prism(body, za, zb, lambda p, q: "bay" if abs(p[1] - q[1]) < 0.02 and abs(p[1] - back_y) < 1.2 else "white", "roof")
+            # Teal along the street between the two white ends, on the Ventura rows
+            teal = "bay" if side < 0 and not last else "white"
+            m.prism(body, za, zb - (STEP_DOWN if top else 0), lambda p, q: teal if abs(p[1] - q[1]) < 0.02 and abs(p[1] - back_y) < 1.2 else "white", "roof")
+            if top:
+                m.prism(high_roof(ring, side, edge), zb - STEP_DOWN, zb, "white", "roof")
             m.prism(ring, za - 0.22, za, "white", "concrete", bottom=True)
             wl = wall_at(m, x0, x1, reach(body, x0 + 0.3, x1 - 0.3, side), side)
             wl.door(wl.L * (0.3 if i % 2 else 0.7), za)
             wl.window(wl.L * (0.72 if i % 2 else 0.28), za + 0.9, min(1.3, wm * 0.3), 1.2)
-            if top:
-                wl.window(wl.L * 0.5, za + F + 0.75, 1.3, 1.0)
             yc = edge - side * 0.12
             if i % 3 == 1:  # stretch of solid wall with a square opening, as in the photo of 10
                 k = x0 + (x1 - x0) * 0.45
@@ -721,8 +829,24 @@ def row_unit(m, ring, others, lev, levels, top, court, side, edge, i):
             slab(m, x0, sy, x1, sy + side * 0.35, za, za + 0.95, "white")
             sy = reach(body, x0 + 0.3, x1 - 0.3, street)
         sw = wall_at(m, x0, x1, sy, street)
-        sw.window(sw.L * 0.5, za + (0.85 if a < 2 else 2.0 if top else 0.5), min(1.5, wm * 0.42), 1.4)
-        side_windows(m, body, others, za)
+        if a < 2:
+            sw.window(sw.L * 0.5, za + 0.85, min(1.5, wm * 0.42), 1.4)
+        else:  # glass doors to the terrace, and a small square window above them
+            sw.window(sw.L * 0.5, za + 0.05, min(1.9, wm * 0.5), 2.1)
+            if top:
+                sw.window(sw.L * 0.5, za + F - 0.1, 0.75, 0.75, 1)
+        if a == 1 and not town and wm > 3:  # balcony
+            by = sy + street * 1.6
+            slab(m, x0 + 0.8, sy, x1 - 0.8, by, za - 0.15, za + 0.02, "white")
+            m.rail([(X(x0 + 0.8), Y(sy)), (X(x0 + 0.8), Y(by)), (X(x1 - 0.8), Y(by)), (X(x1 - 0.8), Y(sy))], za)
+        if a >= 2 and top:  # three slim windows on the end walls
+            for p, q, L in outer_edges(body, others):
+                if abs(p[0] - q[0]) < 0.3 and L > 6:
+                    for k in (-0.85, 0, 0.85):
+                        c = L / 2 + k
+                        m.wallquad(p, q, c - 0.25, c + 0.25, za + 1.0, za + 2.4, 0.04, "canopy")
+        else:
+            side_windows(m, body, others, za)
     if town:
         zt = court + (lev + 2) * F
         for a, c, _ in outer_edges(ring, []):
@@ -731,34 +855,36 @@ def row_unit(m, ring, others, lev, levels, top, court, side, edge, i):
     return court + (lev + levels) * F + (LOFT if top else 0)
 
 
-def end_unit(m, ring, others, za, top, i, n):
-    """Rows 13-17 on the street: a tall bay and a stack of balconies per unit, white, teal, teal,
-    grey, white. The roofs between the bays are dark and sloped."""
+def end_unit(m, ring, others, za, top, row):
+    """Rows 13-17 on the street: tall white and teal bays with white gaps, balconies in the gaps and at
+    both ends, the same from either end. row is (x0, x1) of the whole row."""
     x0, _, x1, _ = span(ring)
     far = max(reach(ring, x0 + (x1 - x0) * (k + 0.1) / 4, x0 + (x1 - x0) * (k + 0.9) / 4, 1) for k in range(4))
-    front = far - 2.6
+    front = far - 2.4
     body = clip(ring, 1, front, -1)
-    zb = za + F + (0.8 if top else 0)
-    m.prism(body, za, zb, "white", "tile" if top else None)
-    colour = END_BAYS[i] if n == 5 else "white"
-    split = x0 + (x1 - x0) * 0.6
-    ztop = za + F + (LOFT + 0.6 if top else 0)
-    slab(m, x0 + 0.15, front - 0.1, split, far, za, ztop, colour)
-    if top:
-        slab(m, x0 + 0.15, front - 5, split, front, za + F, ztop, colour)
-    bw = wall_at(m, x0 + 0.15, split, far, 1)
-    if top:
-        bw.window(bw.L * 0.5, za + 0.5, 1.5, 1.3)
-        bw.loft(bw.L * 0.5, za + 2.7, 1.7)
-    else:
-        bw.window(bw.L * 0.5, za + 0.8, 1.5, 1.4)
-    # Balcony
-    slab(m, split, front, x1 - 0.1, far - 0.2, za - 0.18, za, "white")
-    dw = wall_at(m, split, x1, front, 1)
-    dw.window(dw.L * 0.5, za + 0.08, 1.35, 2.05)
-    m.rail([(X(split), Y(far - 0.35)), (X(x1 - 0.2), Y(far - 0.35)), (X(x1 - 0.2), Y(front))], za)
-    if not top:
-        slab(m, x1 - 0.8, front, x1 - 0.1, far - 0.2, za, za + F, "white")
+    zb = za + F + (LOFT if top else 0)
+    m.prism(body, za, zb, "white", "roof" if top else None)
+    for a, c, kind in END_PARTS:
+        a, c = row[0] + (row[1] - row[0]) * a, row[0] + (row[1] - row[0]) * c
+        mid, lo, hi = (a + c) / 2, max(a, x0), min(c, x1)
+        if hi - lo < 0.3:
+            continue
+        mine = x0 <= mid < x1  # windows go in the unit that holds the middle of the bay
+        if kind in ("white", "bay"):
+            slab(m, lo, front - 0.1, hi, far, za, zb + (0.35 if top else 0), kind)
+            if mine:
+                wl, at = wall_at(m, lo, hi, far, 1), (mid - lo) * S
+                wl.window(at, za + 0.7, 1.4, 1.3)
+                if top:
+                    wl.loft(at, za + 2.65, 1.75)
+        else:
+            wl, at = wall_at(m, lo, hi, front, 1), (mid - lo) * S
+            slab(m, lo, front, hi, far - 0.4, za - 0.18, za, "white")
+            m.rail([(X(lo), Y(far - 0.5)), (X(hi), Y(far - 0.5))], za)
+            if mine:
+                wl.window(at, za + 0.06, 1.5, 2.05)
+                if top:
+                    wl.window(at, za + F + 0.7, 0.7, 0.7, 1)
     # Courtyard side
     cw = wall_at(m, x0, x1, reach(ring, x0 + 0.4, x1 - 0.4, -1), -1)
     cw.door(cw.L * 0.28, za)
@@ -767,10 +893,45 @@ def end_unit(m, ring, others, za, top, i, n):
     return zb
 
 
-def big_unit(m, ring, others, z0, z1, top, col, open_wall=None):
+def end_roof(roof, ring, row, i, z):
+    """Dark roofs over white flat ones: a small hip at each end, two gables, and a big hip in the
+    middle. Returns the clear spot for the numbers: centre, width, depth, height."""
+    x0, y0, x1, y1 = span(ring)
+    L, at = row[1] - row[0], lambda k: row[0] + (row[1] - row[0]) * k
+    if i in (0, 4):
+        a, c = (at(0.005), at(0.105)) if i == 0 else (at(0.895), at(0.995))
+        slab(roof, a, y0 + 5, c, y0 + 13, z, z + 0.5, "white")
+        hip(roof, a - 0.3, y0 + 4.7, c + 0.3, y0 + 13.3, z + 0.5, 1.4)
+        lo, hi = (at(0.115), x1) if i == 0 else (x0, at(0.885))
+        return (lo + hi) / 2, (y0 + y1) / 2, hi - lo, y1 - y0 - 6, z
+    if i in (1, 3):
+        a, c = (at(0.2), at(0.3)) if i == 1 else (at(0.7), at(0.8))
+        ya, yb, zr, xm = y0 + 3, y1 - 1.8, z + 1.7, (a + c) / 2
+        lo, hi = z + 0.1, zr
+        roof.face([(X(a), Y(yb), lo), (X(xm), Y(yb), hi), (X(xm), Y(ya), hi), (X(a), Y(ya), lo)], "tile")
+        roof.face([(X(xm), Y(yb), hi), (X(c), Y(yb), lo), (X(c), Y(ya), lo), (X(xm), Y(ya), hi)], "tile")
+        roof.face([(X(a), Y(yb), z - 0.1), (X(c), Y(yb), z - 0.1), (X(c), Y(yb), lo), (X(xm), Y(yb), hi), (X(a), Y(yb), lo)], "white")
+        roof.face([(X(c), Y(ya), z - 0.1), (X(a), Y(ya), z - 0.1), (X(a), Y(ya), lo), (X(xm), Y(ya), hi), (X(c), Y(ya), lo)], "white")
+        lo, hi = (c, x1) if i == 1 else (x0, a)
+        return (lo + hi) / 2, (y0 + y1) / 2, hi - lo, y1 - y0 - 5, z
+    hip(roof, at(0.4), y0 + 2.5, at(0.6), y1 - 1.6, z + 0.1, 1.9, 0.5)
+    return (x0 + x1) / 2, (y0 + y1) / 2 + 0.4, (x1 - x0) * 0.5, (y1 - y0) * 0.45, z + 2.0
+
+
+def big_unit(m, ring, others, z0, z1, top, col, open_wall=None, back_row=False):
     """Units 06 to 12: white and light grey walls, one balcony each. open_wall is the x of the wall
     behind the galleries beside the tower, which has a door instead of windows."""
-    m.prism(ring, z0, z1, "grey" if col in (7, 10) else "bay" if col == 11 and top else "white", "roof" if top else "concrete")
+    hill_y = max(Y(q[1]) for q in ring)
+
+    def colour(p, q):
+        """White, with the teal bay of 06 on the hill side of 9 to 12 and the teal recess by 12."""
+        if back_row and col == 6 and p[1] > hill_y - 0.6 and q[1] > hill_y - 0.6:
+            return "bay"
+        if col == 9 and abs(p[0] - q[0]) < 0.05 and math.dist(p, q) > 1.5:
+            return "bay"
+        return "white"
+
+    m.prism(ring, z0, z1, colour, "roof" if top else "concrete")
     for a, c, L in outer_edges(ring, others):
         if L < 2.2 or (open_wall is not None and abs(a[0] - open_wall) < 0.3 and abs(c[0] - open_wall) < 0.3):
             continue
@@ -847,17 +1008,6 @@ for b in md["buildings"]:
                 wl = wall_at(shell, a, c, reach(wg["poly"], a + 0.5, c - 0.5, 1), 1)
                 wl.panel(wl.L * 0.5 - 1.3, wl.L * 0.5 + 1.3, court + 1.0, court + 2.3, 0.03, "dark")
                 wl.panel(wl.L * 0.5 - 0.05, wl.L * 0.5 + 0.05, court + 1.0, court + 2.3, 0.05, "white")
-    # Mailboxes: a bank of doors on both sides
-    mx, my = X(b["mail"][0]), Y(b["mail"][1])
-    if bid in (9, 10):  # the photos show a planter here, where the plan has the mailboxes
-        shell.box(mx - 0.8, my - 1.1, mx + 0.8, my + 1.6, court, court + 0.75, "planter", "gravel")
-        for k in range(3):
-            agave(shell, mx, my - 0.6 + k * 0.8, court + 0.75, 0.6 + 0.35 * (k == 1))
-    else:
-        shell.box(mx - 0.7, my - 1.2, mx + 0.7, my + 1.2, court, court + 1.7, "sign", "planter")
-    for s_ in () if bid in (9, 10) else (-1, 1):
-        a, c = (mx + 0.7 * s_, my - 1.1 * s_), (mx + 0.7 * s_, my + 1.1 * s_)
-        shell.wallquad(a, c, 0.1, 2.1, court + 0.6, court + 1.55, 0.02, "frame")
     # Bridges: white beams with bar railings over the open end of the courtyard
     rx0, _, rx1, _ = span(row["poly"])
     lx0, _, lx1, _ = span(lowr["poly"])
@@ -896,13 +1046,12 @@ for b in md["buildings"]:
             levels = 1 if top else u["next"] - floor
             if kind in ("row", "low"):
                 side, edge = (1, ry) if kind == "row" else (-1, ly)
-                z1 = row_unit(m, ring, others, lev, levels, top, court, side, edge, i)
+                z1 = row_unit(m, ring, others, lev, levels, top, court, side, edge, i, i in (0, len(us) - 1))
                 if lev >= 2:
-                    ring = top_body(ring, side, edge)
+                    ring = high_roof(ring, side, edge)
             elif kind == "end":
-                z1 = end_unit(m, ring, others, z0, top, len(us) - 1 - i if right else i, len(us))
-                if top:
-                    ring = clip(ring, 1, max(q[1] for q in ring) - 7.6, -1)
+                all_x = [q[0] for v in us for q in v["poly"]]
+                z1 = end_unit(m, ring, others, z0, top, (min(all_x), max(all_x)))
             else:
                 open_wall = None
                 if u["unit"].endswith("07"):  # the galleries beside the tower are open
@@ -910,71 +1059,97 @@ for b in md["buildings"]:
                     ring = clip(ring, 0, g0 if right else g1, -1 if right else 1)
                     open_wall = X(g0 if right else g1)
                 z1 = z0 + F * levels + (LOFT * 0.5 if top else 0)
-                big_unit(m, ring, others, z0, z1, top, int(u["unit"][1:]), open_wall)
+                big_unit(m, ring, others, z0, z1, top, int(u["unit"][1:]), open_wall, bid >= 9)
             part(f"unit_{bid}_{u['unit']}", m)
             tops[u["unit"]] = (z1, ring, kind, top, lev)
+    end_x = [q[0] for v in b["units"] if v["kind"] == "end" for q in v["poly"]]
+    end_row = (min(end_x), max(end_x))
     for sk in b["stacks"]:
         ids = [str(v) for v in sk["units"]]
         z1, poly, kind, is_top, lev = tops[ids[-1]]
         if not is_top:
             continue  # another unit sits on it (9 and 12)
         roof, lab = Mesh(), Mesh()
+        x0, y0, x1, y1 = span(poly)
         cx, cy, wd, dp = middle(poly)
-        if kind == "end":  # dark hipped roof behind the bays, with a flat top
-            x0, y0, x1, y1 = span(poly)
-            lo = [(X(x0 + 0.2), Y(y1)), (X(x1 - 0.2), Y(y1)), (X(x1 - 0.2), Y(y0 + 1.2)), (X(x0 + 0.2), Y(y0 + 1.2))]
-            hi = [(X(x0 + 2), Y(y1 - 1.2)), (X(x1 - 2), Y(y1 - 1.2)), (X(x1 - 2), Y(y0 + 3.4)), (X(x0 + 2), Y(y0 + 3.4))]
-            for k in range(4):
-                j = (k + 1) % 4
-                roof.face([(*lo[k], z1), (*lo[j], z1), (*hi[j], z1 + 1.3), (*hi[k], z1 + 1.3)], "tile")
-            z1 += 1.3
-            roof.face([(*q, z1) for q in hi], "tile")
-            cx, cy, wd, dp = (x0 + x1) / 2, (y0 + y1 + 2.2) / 2, x1 - x0 - 3.2, y1 - y0 - 4.2
-        elif not (kind in ("row", "low") and lev == 0):  # white parapet round a flat white roof
-            pts = ccw(poly)
-            for a, c in zip(pts, pts[1:] + pts[:1]):
-                if math.dist(a, c) > 0.4:
-                    roof.ramp(a, c, 0.24, z1 + 0.4, z1 + 0.4, z1 - 0.05, z1 - 0.05, "frame")
-            if kind == "ell":  # air conditioning on the big roofs, as seen from above
-                ax, ay = X(cx - wd * 0.42), Y(cy - dp * 0.22)
-                roof.box(ax, ay, ax + 1.0, ay + 1.0, z1, z1 + 0.8, "grey")
+        if kind == "end":
+            cx, cy, wd, dp, z1 = end_roof(roof, poly, end_row, min(4, int(((x0 + x1) / 2 - end_row[0]) / (end_row[1] - end_row[0]) * 5)), z1)
+        elif not (kind in ("row", "low") and lev == 0):
+            # White parapet along the outside of each flat roof, not between neighbours
+            near = [ccw(o[1]) for k, o in tops.items() if k != ids[-1] and o[2] == kind and o[3] and o[4] > 0]
+            for a, c, _ in outer_edges(poly, near):
+                roof.ramp(a, c, 0.24, z1 + 0.4, z1 + 0.4, z1 - 0.05, z1 - 0.05, "frame")
+        if kind in ("row", "low") and lev > 0:  # a pair of slanted screens on every unit, towards the hill
+            ax, ay = X(cx), Y(y0 + (y1 - y0) * 0.2)
+            for k in (-0.75, 0.15):
+                roof.face([(ax + k, ay - 0.8, z1), (ax + k + 0.6, ay - 0.8, z1), (ax + k + 0.6, ay + 0.2, z1 + 1.0), (ax + k, ay + 0.2, z1 + 1.0)], "metal")
+                roof.face([(ax + k + 0.6, ay + 0.6, z1), (ax + k, ay + 0.6, z1), (ax + k, ay + 0.2, z1 + 1.0), (ax + k + 0.6, ay + 0.2, z1 + 1.0)], "metal")
+            cy, dp = cy + dp * 0.16, dp * 0.66
+        if kind == "ell":
+            col = int(ids[-1][1:])
+            up = -1 if col in (6, 8, 10) else 1  # raised boxes over the window bays, on the outer wall
+            if col in (6, 7, 8, 9, 10):
+                ey = reach(poly, cx - 2, cx + 2, up)
+                bh = 1.15 if up < 0 else 0.45  # low on the courtyard side, so it does not hide the numbers
+                slab(roof, cx - 3.2, ey, cx + 3.2, ey - up * 4.6, z1, z1 + bh, "white")
+                slab(roof, cx - 2.7, ey - up * 0.5, cx + 2.7, ey - up * 4.1, z1 + bh, z1 + bh + 0.05, "roof")
+                # Numbers keep clear of the box, more so when it stands in front of them
+                cy, dp = (cy - 3.9, dp - 8.2) if up > 0 else (cy + 1.9, dp - 7.4)
+                slab(roof, x0 + 1.2, cy - up * 1.5, x0 + 2.6, cy + up * 1.2, z1, z1 + 0.9, "metal")
+            elif bid <= 8:  # dark hip roofs at the outer end, on 1 to 8 only
+                out = 1 if (x0 + x1) / 2 > (b["gallery"][0] + b["gallery"][2]) / 2 else -1
+                ex = x1 if out > 0 else x0
+                if col == 11:
+                    a, c = sorted((ex - out * 0.4, ex - out * 6.8))
+                    slab(roof, a + 0.4, cy - 2.9, c - 0.4, cy + 2.9, z1, z1 + 0.9, "bay")
+                    hip(roof, a, cy - 3.3, c, cy + 3.3, z1 + 0.9, 1.0, 0.25)
+                    cx, wd = cx - out * 3.4, wd - 6.6
+                else:
+                    a, c = sorted((ex - out * 0.4, ex - out * 6.2))
+                    slab(roof, a + 0.4, y1 - 6.4, c - 0.4, y1 - 0.9, z1, z1 + 0.6, "white")
+                    hip(roof, a, y1 - 6.8, c, y1 - 0.5, z1 + 0.6, 1.4)
+                    cy, dp = cy - 4.0, dp - 8.0
         if roof.f:
             part(f"roof_{sk['id']}", roof)
-        size = min(2.3, wd * S * 0.9 / (3 * 0.62), dp * S * 0.86 / len(ids))
+        size = min(2.3, wd * S * 0.9 / (3 * 0.62), dp * S * 0.96 / len(ids))
         for i, n in enumerate(ids):  # floor 1 at the bottom, like the plan
             number(lab, n, X(cx), Y(cy) + (i - (len(ids) - 1) / 2) * size * 1.04, z1 + 0.06, size)
         part(f"label_{sk['id']}", lab)
 
-    # Teal elevator tower with the number and street number, galleries with a door on each floor on
-    # its hill side, and the stair behind it (the plan draws one there in all 12 buildings)
+    # Teal elevator tower with its pyramid roof, number and street number; behind it the galleries with
+    # a door on each floor under a white roof, and the stair (the plan draws one there in all 12)
     tw = Mesh()
     x0, y0, x1, y1 = b["tower"]
     g0, gy0, g1, gy1 = b["gallery"]
     storeys = max(int(u["floor"]) for u in b["units"]) - cf + 1
-    zt = court + storeys * F + LOFT + 0.9
-    tw.box(X(x0), Y(y1), X(x1), Y(y0), court, zt, "teal", "tile")
-    tw.box(X(x0) - 0.15, Y(y1) - 0.15, X(x1) + 0.15, Y(y0) + 0.15, zt, zt + 0.15, "teal", "tile", bottom=True)
+    zt = court + storeys * F + 1.6
+    mid = (x0 + x1) / 2
+    tw.box(X(x0), Y(y1), X(x1), Y(y0), court, zt, "teal", None)
+    hip(tw, x0 - 0.5, y0 - 0.5, x1 + 0.5, y1 + 0.5, zt, 1.3)
     fx, run = (X(x1), (0, 1)) if right else (X(x0), (0, -1))
     cy = Y((y0 + y1) / 2)
-    words(tw, str(bid), (fx, cy, court + 5.2), run, 1.5, "ink")
-    words(tw, str(b["address"]), (fx, cy, court + 4.0), run, 1.15, "ink")
+    words(tw, str(bid), (fx, cy, court + 5.2), run, 1.3, "ink")
+    words(tw, str(b["address"]), (fx, cy, court + 4.1), run, 1.05, "ink")
     front = Wall(tw, (x1, y1), (x1, y0)) if right else Wall(tw, (x0, y0), (x0, y1))
-    k = front.L * (0.75 if right else 0.25)
+    k = front.L * (0.78 if right else 0.22)
     front.panel(k - 0.11, k + 0.11, court + 1.1, court + 1.75, 0.05, "frame")
     back = Wall(tw, (x0, y0), (x0, y1)) if right else Wall(tw, (x1, y1), (x1, y0))
-    wall_x = g0 if right else g1
-    for lv in range(storeys):
+    wall_x, rear = (g0, x0) if right else (g1, x1)
+    for lv in range(storeys + 1):  # the last one is the roof over the top gallery
         z = court + lv * F
-        back.panel(back.L * 0.5 - 0.5, back.L * 0.5 + 0.5, z + 0.02, z + 2.15, 0.04, "sign")
-        back.panel(back.L * 0.5 - 0.02, back.L * 0.5 + 0.02, z + 0.02, z + 2.15, 0.06, "dark")
+        if lv < storeys:
+            back.panel(back.L * 0.5 - 0.5, back.L * 0.5 + 0.5, z + 0.02, z + 2.15, 0.04, "sign")
+            back.panel(back.L * 0.5 - 0.02, back.L * 0.5 + 0.02, z + 0.02, z + 2.15, 0.06, "dark")
+            door = Wall(tw, (wall_x, gy0 + 9), (wall_x, gy0)) if right else Wall(tw, (wall_x, gy0), (wall_x, gy0 + 9))
+            door.door(door.L * (0.7 if right else 0.3), z, 1.0)
+            door.lamp(door.L * (0.4 if right else 0.6), z + 1.7)
         if lv:
-            slab(tw, g0, gy0, g1, y0, z - 0.3, z, "white")
-            slab(tw, wall_x, y0, x0 if right else x1, y1, z - 0.3, z, "white")
-            ex = g1 - 0.15 if right else g0 + 0.15
-            tw.rail([(X(ex), Y(gy0 + 0.4)), (X(ex), Y(y0))], z, 1.1)
-        door = Wall(tw, (wall_x, gy0 + 9), (wall_x, gy0)) if right else Wall(tw, (wall_x, gy0), (wall_x, gy0 + 9))
-        door.door(door.L * (0.7 if right else 0.3), z, 1.0)
-        door.lamp(door.L * (0.4 if right else 0.6), z + 1.7)
+            slab(tw, mid, ry, wall_x, y0, z - 0.3, z, "white")
+            slab(tw, g0, gy0, g1, ry, z - 0.3, z, "white")
+            slab(tw, rear, y0, wall_x, y1, z - 0.3, z, "white")
+            if lv < storeys:
+                tw.rail([(X(mid), Y(ry)), (X(mid), Y(y0))], z, 1.1)
+    number(tw, str(bid), X((mid + wall_x) / 2), Y((ry + y0) / 2), court + storeys * F + 0.06, 2.2)
     if b["stair"]:
         sx0, sy0, sx1, sy1 = b["stair"]
         n = 16
@@ -987,7 +1162,6 @@ for b in md["buildings"]:
                 tw.rail([(X(x), Y(sy0), z), (X(x), Y(sy1), z + F)], height=1.0, bars=4)
             slab(tw, sx0, sy1, sx1, sy1 + 2.2, z + F - 0.22, z + F, "white")
         slab(tw, sx0, sy1 + 2.0, sx1, sy1 + 2.4, court, court + (storeys - 1) * F + 1.0, "white")
-    number(tw, str(bid), X((x0 + x1) / 2), cy, zt + 0.2, 2.0)
     part(f"stair_b{bid}", tw)
 
     holder = bpy.data.objects.new(f"detail_{bid}", None)

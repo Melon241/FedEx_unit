@@ -696,7 +696,7 @@ export default function Site3DView({ site, model, plan, stepIndex, you = null }:
           const at = focus.clone().setY(base + 4.6);
           w.tween = {
             from: { pos: w.camera.position.clone(), target: w.controls.target.clone() },
-            to: { target: at, pos: at.clone().add(new THREE.Vector3(towerFront(target.building) * 14, 3.2, 0)) },
+            to: { target: at, pos: at.clone().add(new THREE.Vector3(towerFront(target.building) * 11, 2.6, 0)) },
             start: performance.now(),
             ms: 1100,
           };
